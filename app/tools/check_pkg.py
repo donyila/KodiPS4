@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Check a built PKG without a console.
 
-Checks the PKG header, extracts the package tree with PkgTool.Core, and pulls
-the sce_sys metadata entries (param.sfo, icon0.png) out of the PKG itself.
+Checks the PKG header, extracts the package tree with PkgTool.Core, pulls the
+sce_sys metadata entries (param.sfo, icon0.png) out of the PKG itself, and
+checks the CONTENT_ID in the header and in param.sfo against the identifier
+rules that the console applies at install time.
+
 Exit code 0 means every check passed.
 """
 
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -18,6 +22,18 @@ from pathlib import Path
 PKG_MAGIC = 0x7F434E54
 SFO_MAGIC = 0x46535000
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+# CONTENT_ID layout checked by the console, character by character:
+#   [A-Z]{2} [0-9]{4} '-' [A-Z]{4} [0-9]{5} '_' [0-9]{2} '-' [A-Z0-9]{16}
+#                                     ^ chars 7..15 must equal TITLE_ID
+CONTENT_ID_RE = re.compile(r"[A-Z]{2}[0-9]{4}-[A-Z]{4}[0-9]{5}_[0-9]{2}-[A-Z0-9]{16}")
+TITLE_ID_RE = re.compile(r"[A-Z]{4}[0-9]{5}")
+CONTENT_ID_LEN = 36
+CONTENT_ID_FIELD = 0x24
+
+
+def fail(message):
+    raise SystemExit("FAIL: " + message)
 
 
 def find_pkgtool():
@@ -31,14 +47,19 @@ def find_pkgtool():
 
 
 def read_pkg_header(path):
-    data = path.read_bytes()[:0x40]
-    if len(data) < 0x10:
+    data = path.read_bytes()[:0x64]
+    if len(data) < 0x64:
         raise SystemExit("PKG is too small")
+    # 0x40 is the content ID field: 36 characters of text, NUL padded to 0x24.
+    field = data[0x40:0x40 + CONTENT_ID_FIELD]
     return {
         "magic": struct.unpack(">I", data[0x00:0x04])[0],
         "type": struct.unpack(">I", data[0x04:0x08])[0],
-        "files": struct.unpack(">I", data[0x08:0x0C])[0],
-        "entries": struct.unpack(">I", data[0x0C:0x10])[0],
+        "files": struct.unpack(">I", data[0x0C:0x10])[0],
+        "entries": struct.unpack(">I", data[0x10:0x14])[0],
+        "content_id_field": field,
+        "content_id": field[:CONTENT_ID_LEN].decode("ascii", "replace"),
+        "content_id_padding": field[CONTENT_ID_LEN:],
     }
 
 
@@ -73,6 +94,38 @@ def extract_entry(tool, env, pkg, index, out):
     return out.read_bytes()
 
 
+def check_identifiers(header_cid, title_id, sfo_cid, pkg_name):
+    """Apply the console rules that produce CE-32957-6 when they are broken."""
+    problems = []
+
+    print("Header CONTENT_ID:  %r" % header_cid)
+    if len(header_cid) != CONTENT_ID_LEN:
+        problems.append("header CONTENT_ID is %d characters, needs %d" % (len(header_cid), CONTENT_ID_LEN))
+    if not CONTENT_ID_RE.fullmatch(header_cid):
+        problems.append("header CONTENT_ID does not match [A-Z]{2}[0-9]{4}-[A-Z]{4}[0-9]{5}_[0-9]{2}-[A-Z0-9]{16}")
+    if header_cid[6:7] not in "-" or header_cid[16:17] != "_" or header_cid[19:20] != "-":
+        problems.append("header CONTENT_ID separators are wrong (need '-' at 6, '_' at 16, '-' at 19)")
+
+    print("SFO CONTENT_ID:     %r" % sfo_cid)
+    print("SFO TITLE_ID:       %r" % title_id)
+
+    if header_cid != sfo_cid:
+        problems.append("header CONTENT_ID and param.sfo CONTENT_ID differ")
+
+    if len(title_id) != 9 or not TITLE_ID_RE.fullmatch(title_id):
+        problems.append("TITLE_ID %r does not match [A-Z]{4}[0-9]{5}" % (title_id,))
+    if len(sfo_cid) >= 16 and sfo_cid[7:16] != title_id:
+        problems.append("CONTENT_ID characters 7..15 are not the TITLE_ID")
+    if not pkg_name.startswith(header_cid + "."):
+        problems.append("PKG file name does not start with the CONTENT_ID")
+
+    if problems:
+        for problem in problems:
+            print("  BAD: %s" % problem)
+        fail("content ID or title ID is not valid for install (CE-32957-6)")
+    print("Identifiers: header, param.sfo and file name agree and follow the console rules")
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit("usage: check_pkg.py <pkg> [content-id]")
@@ -92,9 +145,11 @@ def main():
     print("Entries:    %d" % header["entries"])
 
     if header["magic"] != PKG_MAGIC:
-        raise SystemExit("FAIL: not a PKG file")
+        fail("not a PKG file")
     if len(data) % 0x10000 != 0:
-        raise SystemExit("FAIL: PKG size is not a multiple of 64 KiB")
+        fail("PKG size is not a multiple of 64 KiB")
+    if header["content_id_padding"].strip(b"\x00"):
+        fail("header CONTENT_ID field has data after the 36 characters")
 
     tool, env = find_pkgtool()
     tmp = Path(tempfile.mkdtemp(prefix="kodips4-pkg-"))
@@ -105,20 +160,20 @@ def main():
                        check=True, env=env, stdout=subprocess.DEVNULL)
         eboot = tree / "uroot" / "eboot.bin"
         if not eboot.exists():
-            raise SystemExit("FAIL: eboot.bin is missing from the PKG")
+            fail("eboot.bin is missing from the PKG")
         print("Contains:   eboot.bin           %d bytes" % eboot.stat().st_size)
         print("eboot SHA-256: %s" % hashlib.sha256(eboot.read_bytes()).hexdigest())
 
         keystone = tree / "uroot" / "sce_sys" / "keystone"
         if not keystone.exists():
-            raise SystemExit("FAIL: sce_sys/keystone is missing from the PKG")
+            fail("sce_sys/keystone is missing from the PKG")
         print("Contains:   sce_sys/keystone    %d bytes" % keystone.stat().st_size)
 
         # 2. param.sfo and icon0.png live in the PKG entry table, not in the
         #    PFS tree, so read the entries themselves.
         sfo = None
         have_icon = False
-        for index in range(max(header["entries"], 1)):
+        for index in range(max(header["files"], 1)):
             blob = extract_entry(tool, env, pkg, index, tmp / ("entry_%02d.bin" % index))
             if not blob:
                 continue
@@ -126,7 +181,7 @@ def main():
                 have_icon = True
                 print("Contains:   icon0.png           %d bytes (entry %d)" % (len(blob), index))
                 continue
-            parsed = parse_sfo(blob[0:4] == b"PSF\x00" and blob or blob)
+            parsed = parse_sfo(blob)
             if parsed is None and blob[:1] == b"\x00":
                 parsed = parse_sfo(blob[1:])
             if parsed is not None:
@@ -134,25 +189,27 @@ def main():
                 print("Contains:   param.sfo           %d bytes (entry %d)" % (len(blob), index))
 
         if sfo is None:
-            raise SystemExit("FAIL: param.sfo is missing from the PKG")
+            fail("param.sfo is missing from the PKG")
         if not have_icon:
-            raise SystemExit("FAIL: icon0.png is missing from the PKG")
+            fail("icon0.png is missing from the PKG")
 
         print("TITLE:      %s" % sfo.get("TITLE"))
-        print("TITLE_ID:   %s" % sfo.get("TITLE_ID"))
         print("VERSION:    %s" % sfo.get("VERSION"))
         print("APP_VER:    %s" % sfo.get("APP_VER"))
-        print("CONTENT_ID: %s" % sfo.get("CONTENT_ID"))
         print("CATEGORY:   %s" % sfo.get("CATEGORY"))
 
-        if content_id and sfo.get("CONTENT_ID") != content_id:
-            raise SystemExit("FAIL: CONTENT_ID is %s, expected %s" % (sfo.get("CONTENT_ID"), content_id))
         if sfo.get("CATEGORY") != "gd":
-            raise SystemExit("FAIL: CATEGORY is not gd")
+            fail("CATEGORY is not gd")
+        if content_id and sfo.get("CONTENT_ID") != content_id:
+            fail("CONTENT_ID in param.sfo is %s, expected %s" % (sfo.get("CONTENT_ID"), content_id))
+
+        # 3. The header and param.sfo must name the same valid content.
+        check_identifiers(header["content_id"], sfo.get("TITLE_ID", ""),
+                          sfo.get("CONTENT_ID", ""), pkg.name)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print("RESULT: PKG structure and metadata OK")
+    print("RESULT: PKG structure, metadata and identifiers OK")
 
 
 if __name__ == "__main__":

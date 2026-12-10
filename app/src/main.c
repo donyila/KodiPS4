@@ -32,7 +32,7 @@
 #define APP_BUILD_DATE  __DATE__ " " __TIME__
 
 #ifndef APP_CONTENT_ID
-#define APP_CONTENT_ID  "IV0000-KODIP0001_00-KODIPS4NATIVE000"
+#define APP_CONTENT_ID  "IV0000-KODI00001_00-KODIPS4NATIVE000"
 #endif
 
 /* Display */
@@ -509,7 +509,7 @@ static void draw_about(uint32_t *fb)
     draw_text(fb, 80, 270, "Application:   " APP_NAME, 2, COL_TEXT);
     draw_text(fb, 80, 302, "Version:       " APP_VERSION " (SFO " APP_VERSION_SFO ")", 2, COL_TEXT);
     draw_text(fb, 80, 334, "Build date:    " APP_BUILD_DATE, 2, COL_TEXT);
-    draw_text(fb, 80, 366, "Title ID:      KODIP0001", 2, COL_TEXT);
+    draw_text(fb, 80, 366, "Title ID:      KODI00001", 2, COL_TEXT);
     draw_text(fb, 80, 398, "Content ID:    " APP_CONTENT_ID, 2, COL_TEXT);
 
     draw_text(fb, 80, 460, "TOOLCHAIN", 2, COL_ACCENT);

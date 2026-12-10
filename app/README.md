@@ -51,7 +51,7 @@ Outputs, all in `app/build/` (not in Git):
 | `kodi-ps4-native.oelf` | ELF after `create-fself` |
 | `eboot.bin` | Encrypted boot image placed in the PKG |
 | `pkg.gp4` | Package project file |
-| `IV0000-KODIP0001_00-KODIPS4NATIVE000.pkg` | Installable fake PKG |
+| `IV0000-KODI00001_00-KODIPS4NATIVE000.pkg` | Installable fake PKG |
 
 The build steps, in order:
 
@@ -69,12 +69,28 @@ The build steps, in order:
 | Field | Value |
 |---|---|
 | TITLE | KodiPS4 Native Test |
-| TITLE_ID | KODIP0001 |
-| CONTENT_ID | IV0000-KODIP0001_00-KODIPS4NATIVE000 |
+| TITLE_ID | KODI00001 |
+| CONTENT_ID | IV0000-KODI00001_00-KODIPS4NATIVE000 |
 | VERSION | 01.00 |
 | APP_TYPE | 1 (application) |
 | CATEGORY | gd |
 | SYSTEM_VER | 0 |
+
+### Why the ID changed (CE-32957-6)
+
+The first PKG used TITLE_ID `KODIP0001` and failed to install with
+`CE-32957-6` (`SCE_BGFT_ERROR_INVALID_CONTENTID`). The console checks
+each character of these strings:
+
+- TITLE_ID must be `[A-Z]{4}[0-9]{5}`: four letters, then five digits.
+  `KODIP0001` has a letter (`P`) where a digit must be.
+- CONTENT_ID must be `[A-Z]{2}[0-9]{4}-[A-Z]{4}[0-9]{5}_[0-9]{2}-[A-Z0-9]{16}`,
+  and characters 7..15 must equal the TITLE_ID.
+
+The content ID inherits the bad TITLE_ID, so both were rejected. `KODI00001`
+follows the rule (`KODI` + `00001`) and keeps the same name and title.
+`make verify` now checks the header content ID, the `param.sfo` values, their
+agreement and these patterns, so this defect cannot pass unnoticed again.
 
 ## Build result
 
@@ -87,7 +103,7 @@ Built on the Freebuff Linux VM on 2026-12-10:
 | ELF | `kodi-ps4-native.elf`, 142088 bytes |
 | eboot.bin | 121520 bytes |
 | PKG | 6619136 bytes (6.31 MiB) |
-| PKG SHA-256 | `feee727edecbb22d13956a67283c3582293db609ef2410cff52381fd3cd113e9` |
+| PKG SHA-256 | `86224d6daf4942763a2a7f538af4678e7c12f14986ff22a2cd7ffb9a49340352` |
 
 A rebuild does not produce the same PKG bytes: `create-gp4` writes the build
 volume timestamp into `pkg.gp4`, and `eboot.bin` contains the compile date.
@@ -96,8 +112,9 @@ commit.
 
 `make verify` passed: PKG magic and type, 64 KiB alignment, `eboot.bin` and
 `sce_sys/keystone` in the package tree, `param.sfo` and `icon0.png` in the PKG
-entry table, and the `TITLE`, `TITLE_ID`, `VERSION`, `APP_VER`, `CONTENT_ID`
-and `CATEGORY` fields as above.
+entry table, the `TITLE`, `TITLE_ID`, `VERSION`, `APP_VER`, `CONTENT_ID` and
+`CATEGORY` fields as above, and that the CONTENT_ID in the PKG header, the
+`CONTENT_ID` in `param.sfo` and the pattern rules above all agree.
 
 This is a host build. The application has **not** been run on a PS4. Nothing
 in this repository proves that it starts, draws or exits on Orbis OS.
@@ -106,7 +123,7 @@ in this repository proves that it starts, draws or exits on Orbis OS.
 
 Target: PS4 Slim CUH-2116A, firmware 6.72, GoldHEN 2.4b16.5.
 
-1. Copy `IV0000-KODIP0001_00-KODIPS4NATIVE000.pkg` to the root of a USB drive
+1. Copy `IV0000-KODI00001_00-KODIPS4NATIVE000.pkg` to the root of a USB drive
    that is formatted as exFAT or FAT32.
 2. Plug the drive into the PS4 and start GoldHEN.
 3. Open **Settings → GoldHEN → Package Installer**, select the PKG and install.

@@ -19,8 +19,11 @@
 
 TITLE        := KodiPS4 Native Test
 VERSION      := 01.00
-TITLE_ID     := KODIP0001
-CONTENT_ID   := IV0000-KODIP0001_00-KODIPS4NATIVE000
+# TITLE_ID must match [A-Z]{4}[0-9]{5}: the console rejects anything else
+# (CE-32957-6, SCE_BGFT_ERROR_INVALID_CONTENTID). The old "KODIP0001" had a
+# letter where the fifth character must be a digit.
+TITLE_ID     := KODI00001
+CONTENT_ID   := IV0000-KODI00001_00-KODIPS4NATIVE000
 
 PROJECT      := kodi-ps4-native
 BUILD        := build

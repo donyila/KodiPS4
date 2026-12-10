@@ -60,8 +60,9 @@ Phase 0 treated "own GNM renderer" as one choice. It is two: (a) the GNM rendere
 subset, and (b) how shaders become GPU programs. For (b) there are now three candidates, and
 the choice is made by measurement in Phase 4, not here:
 
-- **A. Build-time cache.** Enumerate the shader source + define sets, compile with
-  `glslang` + `opengnm-psbc -4`, ship a hash index, look up at runtime.
+- **A. Build-time cache.** Enumerate the shader source + define sets, transform ES 1.00 to
+  ES 3.10, compile with `glslang -G` + `opengnm-psbc -4`, ship a hash index, look up at runtime.
+  The transform is mandatory: glslang rejects `#version 100` for SPIR-V.
 - **B. Runtime compile.** Link `glslang` + `libpsbc` into the app, compile on demand, cache
   to `/data`.
 - **C. Hand-written fixed shader set.** Only if A and B fail on Kodi's real shaders.

@@ -1,14 +1,20 @@
 # 10. Shader feasibility: GLSL to a PS4 GPU program
 
-Answer to Task 5 of the Phase 1 preparation. It answers three questions:
+Answer to Task 5 of the Phase 1 preparation, corrected after a real host test on
+2026-12-10. It answers four questions:
 
 1. Can the source of OpenGNM, PS4GL_GNM and the OpenOrbis samples be reused?
-2. What is the exact path from Kodi's GLSL to a PS4 shader binary?
-3. What is still unproven?
+2. Can Kodi's GLSL ES 1.00 shaders be turned into SPIR-V at all?
+3. What is the exact path from Kodi's GLSL to a PS4 shader binary?
+4. What is still unproven?
 
-**Method.** Source and documentation reading only. No build, no toolchain install, no console
-test. Every claim below is marked **[verified]** (read in the upstream source or docs) or
-**[reported]** (upstream author's claim, not reproduced by us) or **[unknown]**.
+**Method.** Source reading, plus a host-only test with real Kodi shader files and a real
+`glslang` release. No console test. Claims are marked:
+
+- **[tested]** — reproduced on the host, with the command and the output in this document.
+- **[verified]** — read in the upstream source or documentation.
+- **[reported]** — upstream author's claim, not reproduced by us.
+- **[unknown]** — no evidence either way.
 
 ## 10.1 What the PS4 needs, and what Kodi gives
 
@@ -25,174 +31,297 @@ Kodi gives us:
 
 | Kodi gives | Fact |
 |---|---|
-| GLSL ES 1.00 source files | `system/shaders/GLES/2.0/`, **37 files**: 12 GUI vertex/fragment, 12 video/YUV, 13 post-process (tonemap, dither, gamma, hue-sat, convolution 4x4/6x6, gainmap, video filter, retroplayer) **[verified via GitHub API]** |
+| GLSL ES 1.00 source files | `system/shaders/GLES/2.0/`, **37 files**: 32 complete shaders and 5 include-only fragments **[verified via the GitHub API]** |
 | Variant selection by `#define` prefix | `CShader::LoadSource(file, prefix)` inserts the prefix after the `#version` line; `InsertSource`/`AppendSource` splice helper files **[verified in `xbmc/guilib/Shader.cpp`]** |
 | A compile step we can intercept | `CGLSLVertexShader::Compile()` and `CGLSLPixelShader::Compile()` call `glCreateShader`/`glShaderSource`/`glCompileShader`; `CGLSLShaderProgram::CompileAndLink()` calls `glCreateProgram`/`glAttachShader`/`glLinkProgram`; `Enable()` calls `glUseProgram` and `glValidateProgram` **[verified]** |
-| Uniform names that must survive translation | `m_samp0`, `m_samp1`, `m_unicol`, `m_cord0`, `m_cord1`, `m_proj`, `m_modelview`, `m_sdrPeak`, and the video matrix/tonemap uniforms **[verified in the shader files]** |
-
-So the problem is: **37 files × a bounded set of define prefixes → PS4 shader binaries, plus a
-bridge that maps Kodi's GL shader objects and uniforms onto GNM.**
+| Uniform names that must survive translation | `m_samp0`, `m_samp1`, `m_unicol`, `m_cord0`, `m_cord1`, `m_proj`, `m_modelview`, `m_sdrPeak`, `m_sampY`, `m_sampU`, `m_sampV`, `m_yuvmat` and others **[verified in the shader files, and shown to survive into SPIR-V in 10.4]** |
 
 ## 10.2 Can we reuse the existing projects?
 
 | Project | License | What can be reused | What cannot | Evidence |
 |---|---|---|---|---|
 | **opengnm** | MIT | The `sceGnm*` API layer: command buffers, render targets, GNF textures, shader binary parsing and binding, surface/`gpuaddr` computation, GCN assembler for fetch shaders, the draw/submit path. It builds with OpenOrbis. | It is not a renderer: no GL, no state cache, no Kodi draw model. On retail, 122 of 207 functions are stubs. Init register sequences are firmware-specific. | README + `OPENGNM_REWRITE_PLAN.md` **[verified]**. Hardware validation on FW 9.00 **[reported]** |
-| **opengnm-psbc** | MIT | The whole SPIR-V → PS4 shader binary back end, as a library (`libpsbc`), plus the CLI. It cross-compiles to `libpsbc.orbis.a` (477 objects) with OpenOrbis, and `vulkan-ps4` uses it for **runtime** compilation on the console. Vendored Mesa 26.2.0 NIR + ACO. | The GLSL front end: `psbc` takes **SPIR-V**, not GLSL. Targets PS5 first; GFX7 is "compatibility". Validated with one VS+PS triangle. | README **[verified]**; triangle on FW 9.00 GFX7 **[reported]** |
+| **opengnm-psbc** | MIT | The intended SPIR-V → PS4 shader binary back end, as a library (`libpsbc`), plus a CLI. Cross-compiles to `libpsbc.orbis.a` with OpenOrbis; `vulkan-ps4` uses it for runtime compilation. Vendored Mesa 26.2.0 NIR + ACO. | The GLSL front end: `psbc` takes **SPIR-V**, not GLSL. **Its host build does not work at commit `28697f0` (see 10.6).** Targets PS5 first; GFX7 is "compatibility". | README **[verified]**; triangle on FW 9.00 GFX7 **[reported]**; host build failure **[tested]** |
 | **vulkan-ps4** | MIT | Nothing directly. It is an ICD, and Kodi has no Vulkan renderer. | Not pluggable into `CRenderSystemBase` | README **[verified]** |
 | **PS4GL_GNM** | MIT | Design reading: how a small GLES-style state machine was laid over GNM, and its host-side LLVM-based GLSL → GCN tool. | Its compiler is a host tool on LLVM, not a library we can link; the project is 7 commits old and its demo is on a PS4 Pro. | README **[verified]** |
 | **OpenOrbis samples** | GPL-3.0 (tools) | `hello_world` for the build/package flow, `graphics` for `libSceVideoOut` + flip, `audio-wav` for AudioOut, `net_*` for sockets, `_common/graphics.h` for the VideoOut sequence. | The `graphics` sample is **CPU rendering** into a VideoOut buffer. It contains no GNM code and no shader. It is not evidence that GPU drawing works. | `samples/graphics/graphics/main.cpp` **[verified]** |
 
-**Bottom line.** The reusable pieces are the GNM API layer (opengnm) and the shader back end
-(opengnm-psbc). The missing pieces are the **GLSL front end** and the **GL subset renderer**.
-Both are ours to write or to link (glslang for the front end).
+**Bottom line.** The reusable pieces are the GNM API layer (opengnm) and, in principle, the
+shader back end (opengnm-psbc). The missing pieces are a **working GLSL front end** (glslang
+plus a source transform) and the **GL subset renderer**. The front end is now partly proven;
+the back end is not.
 
-## 10.3 The exact path, step by step
+## 10.3 The GLSL ES 1.00 problem — tested
 
-### Step 0 — dump the real shader set (do this first, on a PC)
-
-A debug build of Kodi on Linux with a one-line patch to `CShader::Compile()` logs the final
-`m_source` of every program it compiles. Exercise the GUI (Estuary home, video info, OSD,
-subtitles) and one video of each format (8-bit 4:2:0, 10-bit, HDR). Result: a finite list of
-(source string, hash) pairs, plus the define prefixes actually used.
-
-This replaces Phase 0's assumption that the set cannot be enumerated. It can, but only by
-running Kodi. **Do not guess the list from the source.**
-
-### Step 1 — GLSL → SPIR-V
-
-Use `glslang` as a library or as `glslangValidator` on the host:
+Phase 0 of this review said to run `glslangValidator -V -S vert` on Kodi's shaders. **That does
+not work.** Tested with the official glslang 16.7.0 Linux release:
 
 ```
-glslangValidator -V -S vert gles_shader.vert -o shader.vert.spv
+$ glslangValidator -V -S vert gles_shader.vert -o out.spv
+ERROR: #version: ES shaders for SPIR-V require version 310 or higher
+ERROR: gles_shader.vert:21: '#version' : must occur first in shader
+ERROR: 5 compilation errors.  No code generated.
 ```
 
-Points to watch: the sources are **ESSL 1.00** (`#version 100`, `precision mediump float`,
-`varying`, `texture2D`, `gl_FragColor`). glslang accepts ESSL 100 and emits SPIR-V with
-`RelaxedPrecision` decorations. `mediump` has no GCN equivalent; ACO treats it as 32-bit float.
-That is acceptable for Kodi's use (colours and matrices), but it must be checked on the
-tonemap and convolution shaders where precision shows.
+The version line is line 21 because every Kodi shader begins with a 20-line GPL comment block.
+glslang enforces two rules that Kodi's files break:
 
-### Step 2 — SPIR-V → PS4 shader binary
+1. **SPIR-V output needs GLSL ES 310 or newer.** `#version 100` is rejected. This is correct
+   per the Vulkan/OpenGL SPIR-V environment spec, which has no ES 1.00 profile.
+2. **In the ES profile the `#version` directive must be the first token.** A copyright comment
+   before it is an error ("statement must appear first in es-profile shader; before comments").
+
+So a **source transform is mandatory**. There is no flag that makes glslang accept ES 1.00.
+
+### The transform, and what it must change
+
+| ES 1.00 | ES 3.10 | Needed | Note |
+|---|---|---|---|
+| `#version 100` | `#version 310 es`, **first line of the file** | Yes | Must move above the license comment |
+| `attribute` (vertex) | `in` | Yes | |
+| `varying` (vertex) | `out` | Yes | |
+| `varying` (fragment) | `in` | Yes | |
+| `gl_FragColor` | a declared `out mediump vec4 fragColor;` | Yes | The explicit `mediump` matters: a declaration before a default-precision statement is an error, and in `gles_gainmap.frag` the precision statement sits inside `#ifdef GL_FRAGMENT_PRECISION_HIGH`, so plain `out vec4` fails |
+| `texture2D(`, `texture2DProj(`, `textureCube(` | `texture(`, `textureProj(` | Yes | Renamed in ES 3.00 |
+| `precision mediump float;` | unchanged | No | Still valid, still required in fragment shaders |
+| `lowp` / `mediump` on varyings | unchanged | No | Valid on `in`/`out` in ES 3.10 |
+| Interface locations | none | Depends | Kodi binds by name. glslang needs `--auto-map-locations` for the OpenGL target; locations are then arbitrary but stable per compile |
+
+Two transform traps found by testing and fixed in the script:
+
+1. The output declaration must not be inserted after the last `precision` line. In
+   `gles_gainmap.frag` that line is inside an `#ifdef`, so the declaration ended up inside the
+   block and disappeared when the block was false.
+2. Kodi's `InsertSource("gles_dither_body.frag", "gl_FragColor")` anchor becomes ambiguous
+   after the transform: `fragColor` now appears in the new output declaration too. The content
+   must be inserted at the **assignment**, not at the first match.
+
+### The `-V` versus `-G` problem — tested
+
+Kodi uses plain uniforms (`uniform sampler2D m_samp0;`, `uniform mat4 m_matrix;`). Vulkan
+flavour SPIR-V does not allow that:
 
 ```
-opengnm-psbc -s vertex   -f shader.vert.spv -o shader.vert.sb -4
-opengnm-psbc -s fragment -f shader.frag.spv -o shader.frag.sb -4
+$ glslangValidator -V -S vert --auto-map-locations --auto-map-bindings gles_shader.vert.310.vert
+ERROR: 'non-opaque uniforms outside a block' : not allowed when using GLSL for Vulkan
 ```
 
-`-4` selects PS4 base (GFX7). The output is a `GnmShaderFileHeader` container with the CRC32
-and index transform that `sceGnmSetVsShader` / `sceGnmSetPsShader` expect. `tests/verify_sb.py`
-checks the container for all 8 stages on the host.
-
-Cost to expect: `libpsbc` is a 477-object static library built from Mesa. Expect a large
-`eboot.bin` addition if linked into the app, and a compile time per shader that must be
-measured (ACO is fast on a PC, unmeasured on a 1.6 GHz Jaguar core).
-
-### Step 3 — package the binaries
-
-Two designs, both keep the GLSL as the "preferred form" for the GPL (see
-[06](06-licensing.md) §6.7):
-
-**A. Build-time cache.** A build script walks the Step 0 list, runs Steps 1–2, and writes:
+OpenGL flavour SPIR-V does allow it, and it compiles:
 
 ```
-system/shaders/PS4/index.txt      # <sha256 of assembled source> <stage> <file.sb>
-system/shaders/PS4/<hash>.vert.sb
-system/shaders/PS4/<hash>.frag.sb
+$ glslangValidator -G -S vert --auto-map-locations gles_shader.vert.310.vert -o v.spv   # exit 0
+$ glslangValidator -G -S frag --auto-map-locations gles_shader_default.frag.310.frag -o f.spv  # exit 0
 ```
 
-At runtime the shim hashes the assembled source text (after the prefix is inserted, exactly
-as `CShader` built it) and looks up the binary. Unknown hash → log and fail that program
-visibly, never silently.
+Consequences:
 
-**B. Runtime compile.** Link `glslang` + `libpsbc` into `eboot.bin`. On an unknown program,
-compile on the console and cache the result in `/data/kodi/shader-cache/<hash>.sb`. Removes
-the enumeration risk; costs binary size, memory and startup time.
+- The pipeline must use **`-G` (OpenGL SPIR-V)**. Wrapping every uniform in a block is the
+  alternative, but that breaks Kodi's `glGetUniformLocation(name)` model, so it is rejected.
+- Whether **psbc accepts OpenGL-flavour SPIR-V** is **[unknown]**. Its own test suite feeds
+  Vulkan-flavour SPIR-V from `glslangValidator -V`. This is the first question for the back end.
 
-Recommended: **A first, B as the fallback for unknown variants.** A is deterministic and
-keeps the console binary small; B covers shaders we did not see in Step 0. A and B share the
-same hash key, so they compose.
+## 10.4 Test results — 37 real Kodi shader files
 
-### Step 4 — bind at draw time
+Tooling, exact versions:
 
-The renderer must, for each program:
+| Item | Value |
+|---|---|
+| Kodi shader source | `xbmc/xbmc` master, `system/shaders/GLES/2.0/`, 37 files, fetched 2026-12-10 |
+| glslang | 16.7.0 official Linux release, `glslangValidator` 11:16.7.0, SPIR-V 1.6 generator |
+| Command | `glslangValidator -G -S <stage> --auto-map-locations <file> -o <out>.spv` |
+| Host | Linux x86_64 cloud sandbox, no console involved |
 
-1. Build the shader resource table: sampler slots for `m_samp0`/`m_samp1`, a constant buffer
-   or immediate constants for the matrices and colour uniforms.
-2. Generate the fetch shader from the vertex attribute layout that Kodi's GUI uses
-   (`pos`, `col`, `tex`), with opengnm's GCN assembler.
-3. Patch uniforms per draw. Kodi uses individual `glUniform*` calls, so the shim must keep a
-   shadow copy and write it into the constant buffer or user data at bind time.
-4. Call `sceGnmSetVsShader` / `sceGnmSetPsShader` with the pointer descriptors and the
-   matching `GnmShaderInputUsage` table.
+### Per-file result
 
-This is the part that the opengnm triangle does **not** exercise: the triangle has one
-constant buffer and no samplers. Kodi has two samplers and a dozen uniforms per program.
-
-### Step 5 — intercept in Kodi
-
-Kodi calls GL directly, so the interception point is the GL entry points, not `CShader`:
-
-- New files only: `xbmc/rendering/ps4/` provides `glCreateShader`, `glShaderSource`,
-  `glCompileShader`, `glCreateProgram`, `glAttachShader`, `glLinkProgram`, `glUseProgram`,
-  `glValidateProgram`, `glGetUniformLocation`, `glUniform*`, `glGetShaderiv` and the error
-  log calls.
-- `CShader` is untouched. The assembled source string arrives in `glShaderSource`, which is
-  exactly the string we hash. No patch to Kodi's shader code is needed.
-- `glValidateProgram` can return success; `glGetShaderInfoLog` must return our diagnostic text
-  so a failed lookup appears in `kodi.log`.
-
-A small `TARGET_PS4` patch to `CShader` remains an option if the GL shim proves awkward, but it
-is not required by design.
-
-## 10.4 What GLSL ES 1.00 features the path must survive
-
-Checked against the 37 files:
-
-| Feature | Present | Risk |
+| Result | Count | Detail |
 |---|---|---|
-| `precision mediump/lowp` | Yes, every file | Low: glslang accepts, ACO ignores |
-| `varying`, `attribute`, `gl_FragColor`, `texture2D` | Yes | Low: glslang lowers them to SPIR-V locations |
-| Constant-bound `for` loops | Yes (`gles_convolution-4x4/6x6.frag`) | Medium: unrolled or not by ACO; check code size and VGPR pressure |
-| `if` on uniforms | Yes (limited range, tone map) | Low |
-| Multiple samplers in one program | Yes (`m_samp0`, `m_samp1`) | Medium: sampler table layout |
-| Preprocessor `#if defined(...)` with our prefix | Yes | None: resolved before glslang |
-| No integer arithmetic, no arrays indexed by uniforms | — | Not an issue |
+| Compiles to SPIR-V after the transform | **30** | 12 vertex, 18 fragment |
+| Include-only fragment (no `#version`, spliced into another file) | 5 | `gles_dither_body.frag`, `gles_dither_uniforms.frag`, `gles_gamma.frag`, `gles_huesat.frag`, `gles_tonemap.frag` |
+| Fails | **2** | `gles_shader_rgba_oes.frag`, `gles_shader_rgba_bob_oes.frag` |
 
-## 10.5 What is still unproven
+The two failures are expected and not a problem for PS4:
 
-1. **FW 6.72.** Every opengnm/psbc hardware report is FW 9.00. Our console is 6.72. Phase 1
-   `t_gnm` tests one `psbc` shader pair before any Kodi work.
-2. **ACO output quality on GFX7 for 37 real shaders.** One triangle is not a corpus.
-3. **Uniform and sampler binding.** Kodi's per-draw uniform patching is not exercised by any
-   sample.
-4. **Fetch shader for Kodi's attribute layout.** opengnm can generate fetch shaders; nobody
-   has shown one for Kodi's `pos/col/tex` layout.
-5. **Runtime compile cost and binary size** if design B is used.
-6. **The GL subset.** It is not a shader problem, but it decides the schedule. Phase 4 week 1
-   must size it with a real Estuary frame.
+```
+ERROR: 'samplerExternalOES' : required extension not requested: GL_OES_EGL_image_external_essl3
+```
 
-## 10.6 Verification plan (feeds Phase 4)
+`samplerExternalOES` is the Android external-texture type. Orbis has no such texture, and the
+port will not register those formats, so those two programs are simply not built.
 
-| Step | Test | Pass condition |
+### Composed video shader, with real Kodi defines
+
+Kodi builds the video fragment shader by loading `gles_yuv2rgb_basic.frag` and inserting
+`gles_tonemap.frag`, `gles_dither_uniforms.frag` and `gles_dither_body.frag`. That composition
+was reproduced on the transformed sources, then compiled with real define prefixes:
+
+| Defines | Result | SPIR-V size |
 |---|---|---|
-| 1 | `t_gnm` on 6.72: one `psbc -4` VS+PS triangle | Pixels correct, 600 frames, no GPU hang |
-| 2 | Host: compile all 37 files with the prefixes from Step 0 | 100 % compile, `verify_sb.py` passes |
-| 3 | Console: load 5 representative programs (GUI default, GUI font, YUV 8-bit, tonemap, convolution) | No firmware reject, no CRC error |
-| 4 | Console: draw the Estuary home screen with design A | Correct image, 60 fps static |
-| 5 | Console: play one 8-bit file and one 10-bit file | Correct colours, no shader fallback in `kodi.log` |
-| 6 | Unknown-shader path | Design B compiles and caches, or the log names the missing hash |
+| `-DXBMC_YV12` | pass | 2504 B |
+| `-DXBMC_NV12` | pass | 2504 B |
+| `-DXBMC_YV12 -DKODI_LIMITED_RANGE` | pass | 2504 B |
+| `-DXBMC_NV12 -DXBMC_DITHER -DKODI_TONE_MAPPING_HABLE` | pass | 3924 B |
+| `-DXBMC_NV12 -DXBMC_DITHER -DKODI_TRANSFER_PQ` | pass | 3784 B |
 
-If step 1 fails, the project stops at Phase 4 and this document is the record.
+All 31 produced modules start with the SPIR-V magic `0x07230203`, version 1.0.
+
+### Uniform and varying names survive
+
+`strings` on the SPIR-V shows the Kodi names are kept as `OpName`:
+
+```
+m_sampY m_sampU m_sampV m_yuvmat m_coefsDst m_primMat m_luminance m_toneP1
+m_dither m_ditherEnabled m_ditherquant m_dithersize m_alpha m_step
+```
+
+And for the GUI program: `m_unicol`, `m_sdrPeak`, `fragColor`. So a name → binding table is
+possible without changing Kodi.
+
+### What the test does not show
+
+- It does not run on a PS4. No GPU program was produced, loaded, or drawn.
+- It does not feed the SPIR-V to `psbc` (see 10.6).
+- It does not prove the SPIR-V is accepted by any driver. glslang produced it; no separate
+  `spirv-val` run was made, and that tool is not in the release archive.
+
+## 10.5 The exact path, revised
+
+### Step 0 — collect the real variant set (not just the 37 files)
+
+**Finding 37 files is not the same as enumerating the runtime variants.** Each program is a
+file plus a `#define` prefix plus inserted fragments, and the prefix depends on pixel format,
+colour primaries, transfer function, tone map method, dithering and bit depth. The count of
+reachable combinations is not known.
+
+How to collect them:
+
+1. Build Kodi on Linux with one logging line in `CShader::Compile()` (or in `glShaderSource`)
+   that writes the final source of every program to a file, named by SHA-256.
+2. Exercise a fixed script: start, home screen, settings, video info, OSD, subtitles, one 8-bit
+   SDR file, one 10-bit SDR file, one HDR file, one interlaced file.
+3. Keep the resulting corpus as the input list. It is finite because Kodi's renderer
+   constructs it from a fixed set of flags, but the list must be observed, not guessed.
+
+Missing variants, if runtime compilation is not available (design A only):
+
+- The shader shim hashes the assembled source. On a miss it must **fail the program and log the
+  hash plus the source**, never substitute an approximate shader.
+- Kodi then shows a black or missing element rather than a wrong image, and the log gives the
+  exact file to add to the cache.
+- A miss is a build-pipeline bug, not a runtime feature. The report format makes it fixable
+  without a console debugger.
+- Design B (runtime compile) removes the class of problem entirely, at the cost of binary size
+  and compile time on the console. Keep it as the fallback.
+
+### Step 1 — transform
+
+Apply the rules in 10.3. Keep the transform in the build, not in a patched Kodi: the shim
+receives the assembled source in `glShaderSource`, transforms it, and hashes the **original**
+Kodi text so the cache key is stable across transform changes... (the transform is part of the
+key only if the cache is built by the same tool version; record the tool version in the index).
+
+### Step 2 — GLSL → SPIR-V
+
+```
+glslangValidator -G -S vert   --auto-map-locations in.vert -o out.vert.spv
+glslangValidator -G -S frag   --auto-map-locations in.frag -o out.frag.spv
+```
+
+`-G` because of 10.3. `--auto-map-locations` because Kodi has no layout qualifiers.
+
+### Step 3 — SPIR-V → PS4 shader binary
+
+```
+opengnm-psbc -s vertex   -f out.vert.spv -o out.vert.sb -4
+opengnm-psbc -s fragment -f out.frag.spv -o out.frag.sb -4
+```
+
+**This step is not demonstrated.** See 10.6.
+
+### Step 4 — package
+
+**A. Build-time cache.** `system/shaders/PS4/index.txt` maps
+`<sha256 of assembled Kodi source> <stage> <file.sb>`, plus `build-shaders.sh` and the
+transform script. Unknown hash → visible failure.
+
+**B. Runtime compile.** Link glslang + `libpsbc` into `eboot.bin`, compile on the console,
+cache under `/data/kodi/shader-cache/`.
+
+A then B is still the recommendation, but only after step 3 works at all.
+
+### Step 5 — bind at draw time
+
+Unchanged from the first version: shader resource table, fetch shader from the GUI attribute
+layout, per-draw uniform patching, `sceGnmSetVsShader` / `sceGnmSetPsShader`. Names are
+available from SPIR-V, which makes the uniform map possible.
+
+### Step 6 — intercept in Kodi
+
+Unchanged: implement the GL entry points in `xbmc/rendering/ps4/`; `CShader` stays untouched.
+
+## 10.6 `opengnm-psbc` could not be built — tested
+
+The README says `make` builds the CLI and `libpsbc.a`. At commit
+`28697f0` (`git rev-parse HEAD`, 2026-12-10) it does not. Exact sequence:
+
+| Step | Result |
+|---|---|
+| `git clone --depth 1 …/opengnm-psbc` | 39 MiB, ok |
+| `make` | fails: `Makefile:14: config.mak: No such file or directory` — `config.mak` is in the plan document but not in the repository |
+| with a hand-written host `config.mak` | fails: `util/format/u_format_gen.h: No such file or directory` — not generated by the Makefile and not in the tree |
+| after generating it with `u_format_table.py --enums` | fails: `u_format_pack.h` missing (same cause) |
+| after generating `u_format_pack.h` and `u_format_table.c` | fails: `builtin_types.h` missing (generated by `builtin_types_h.py`, which needs `--out`) |
+| after that | fails: `pthread_barrier_t` unknown — `_XOPEN_SOURCE=500` hides it; needs `_GNU_SOURCE` |
+| after that | fails: `util/shader_stats.h` and `vk_struct_type_cast.h` missing; only `shader_stats.rnc`/`.xml` are vendored |
+
+Result: **2 of 477 objects built, no `libpsbc.a`, no `opengnm-psbc` binary.** The vendored Mesa
+tree is incomplete for a host build. The PS4 path (`make -f Makefile.orbis`) was not tried; it
+needs the OpenOrbis toolchain, which this review is not allowed to install.
+
+**Consequence for the project:** the SPIR-V → PS4 shader binary step has **no verified tool**
+right now. It is either fixed upstream (missing files committed or generated) or worked around
+(build the same Mesa NIR/ACO libraries ourselves). Until then, the shader path stops after
+SPIR-V.
+
+## 10.7 What is still unproven
+
+| # | Unknown | How it gets settled |
+|---|---|---|
+| 1 | Whether `psbc` accepts **OpenGL-flavour** SPIR-V | Host test as soon as the tool builds |
+| 2 | Whether the PS4 firmware accepts `psbc` output on **6.72** | `t_gnm` on the console |
+| 3 | ACO output quality for all 30 real shaders on GFX7 | Host compile of the whole corpus, then visual check on console |
+| 4 | The real runtime variant count and the define set | Step 0 instrumented Kodi build |
+| 5 | Uniform and sampler binding for Kodi's per-draw patching | Phase 4 spike |
+| 6 | Fetch shader for Kodi's `pos/col/tex` attribute layout | Phase 4 |
+| 7 | Runtime compile cost and binary size (design B) | Measured after step 3 works |
+| 8 | The GL subset (buffers, FBOs, state, `glReadPixels`) | Phase 4 week 1 |
+
+## 10.8 Feasibility rating
+
+| Question | Before this review | Now | Reason |
+|---|---|---|---|
+| Can Kodi's GLSL be turned into SPIR-V? | Assumed yes with one command | **Yes, with a transform** — 30/32 complete files, 5/5 composed variants **[tested]** | 10.4 |
+| Can SPIR-V become a PS4 shader binary? | Assumed yes | **Unproven** — the compiler does not build at its current commit **[tested]** | 10.6 |
+| Is the shader path as a whole proven? | Rated "medium risk" | **Still unproven.** The front half is now measured; the back half is blocked | — |
+
+The graphics work is therefore **not** de-risked yet. The earlier statement that "the shader
+problem is smaller than Phase 0 said" is only true for the front end. The overall Phase 4
+go/no-go gate is unchanged.
+
+## 10.9 The host test is kept in the repo
+
+`tests/shader-host/` holds the transform, the composition script, the runner and the result
+file. It downloads the 37 shaders from Kodi at run time; no Kodi file is copied into this
+repository. See [11](11-phase1-test-specs.md) §11.5.
 
 ## Sources
 
+- <https://github.com/KhronosGroup/glslang/releases/tag/16.7.0>
+- <https://github.com/KhronosGroup/glslang/blob/main/README.md>
+- <https://github.com/KhronosGroup/SPIRV-Registry> (SPIR-V environment rules for ES 310)
 - <https://github.com/PS4-OpenGNM/opengnm>
 - <https://github.com/PS4-OpenGNM/opengnm-psbc>
-- <https://github.com/PS4-OpenGNM/opengnm-stack/blob/main/docs/architecture.md>
 - <https://github.com/PS4-OpenGNM/vulkan-ps4>
 - <https://github.com/markabrazuk336-maker/PS4GL_GNM>
 - <https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/tree/master/samples>
 - <https://github.com/xbmc/xbmc/blob/master/xbmc/guilib/Shader.cpp>
 - <https://github.com/xbmc/xbmc/tree/master/system/shaders/GLES/2.0>
-- <https://github.com/KhronosGroup/glslang>

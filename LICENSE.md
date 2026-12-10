@@ -20,13 +20,17 @@ The Kodi source that this project builds on is also licensed
 
 Two dependencies cannot be combined with a GPL-2.0-**only** program:
 
-- Apache-2.0 code (OpenSSL 3.x, LLVM libc++) is not compatible with GPL
-  version 2. The Free Software Foundation lists this incompatibility.
-- GPL-3.0 code (Samba / libsmbclient) is not compatible with GPL version 2.
+- OpenSSL 3.x, which is Apache-2.0 with no exception. The Free Software
+  Foundation lists Apache-2.0 as incompatible with GPL version 2.
+- GPL-3.0 code (Samba / libsmbclient), which is not compatible with GPL
+  version 2.
 
 Both are compatible with GPL version 3. The "or later" grant lets us use GPL
 version 3 terms for the combined work. Without it, this project could not ship
 OpenSSL or libsmbclient at all.
+
+libc++ is **not** in that list. It is Apache-2.0 WITH LLVM-exception, and the
+exception exists to permit combination with GPLv2 code.
 
 The practical result: a distributed build that contains Apache-2.0 or GPL-3.0
 parts is conveyed under **GPL-3.0-or-later**, even though each new file in this

@@ -65,8 +65,8 @@ to the PS4 renderer ([10](10-shader-feasibility.md)).
 | Library | Role | License | PS4 status |
 |---|---|---|---|
 | `opengnm` | `sceGnm*` API layer over the firmware `libSceGnmDriver` | MIT | Builds with OpenOrbis; author reports FW 9.00 hardware validation. 122 of 207 functions are stubs on retail |
-| `opengnm-psbc` | SPIR-V → PS4 shader binary (Mesa NIR + ACO) | MIT | Host CLI and `libpsbc.orbis.a` for the console; author reports one GFX7 triangle on FW 9.00 |
-| `glslang` | GLSL ES 1.00 → SPIR-V front end | BSD-3-Clause core | Portable C++; static link; no `dlopen` needed. Untested on Orbis |
+| `opengnm-psbc` | SPIR-V → PS4 shader binary (Mesa NIR + ACO) | MIT | Host CLI and `libpsbc.orbis.a` for the console; author reports one GFX7 triangle on FW 9.00. **Host build fails at commit `28697f0` (tested, see [10](10-shader-feasibility.md) §10.6)** |
+| `glslang` | GLSL ES → SPIR-V front end | BSD-3-Clause core | Portable C++; static link; no `dlopen` needed. **Takes ES 310 and newer only, so Kodi's ES 1.00 needs a source transform (tested)** |
 | `vulkan-ps4` | Vulkan 1.0 ICD over opengnm | MIT | Not usable directly: Kodi has no Vulkan renderer |
 | `PS4GL_GNM` | Small GLES-style driver over GNM | MIT | 7 commits, PS4 Pro demo only. Reference, not a dependency |
 

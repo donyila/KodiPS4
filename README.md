@@ -43,7 +43,7 @@ A standalone native Kodi application, installed from a PKG, that supports:
 | [docs/08-roadmap.md](docs/08-roadmap.md) | Phased plan with exit criteria |
 | [docs/09-open-questions.md](docs/09-open-questions.md) | Facts that only hardware testing can settle |
 | [docs/10-shader-feasibility.md](docs/10-shader-feasibility.md) | GLSL to PS4 shader binaries: what can be reused, the exact path, what is unproven |
-| [docs/11-phase1-test-specs.md](docs/11-phase1-test-specs.md) | Specifications for the five Phase 1 hardware tests |
+| [docs/11-phase1-test-specs.md](docs/11-phase1-test-specs.md) | Specifications for the five Phase 1 console tests and one host shader test |
 | [docs/12-phase0-review.md](docs/12-phase0-review.md) | Review of Phase 0: corrections, downgraded claims, open items |
 
 ## Project rules
@@ -68,14 +68,17 @@ go/no-go gate.
 
 What the review changed:
 
-- The shader problem is smaller than Phase 0 said. Kodi's shaders are 37 GLSL ES 1.00 **files**
-  with a `#define` prefix, so they can be compiled ahead of time, and `glslang` + `opengnm-psbc`
-  give a working compiler path. See [docs/10](docs/10-shader-feasibility.md).
-- The GL subset that Kodi needs (buffers, FBOs, state, `glReadPixels`) is now the larger
-  unknown, not the shader compiler.
+- Kodi's shaders are 37 GLSL ES 1.00 **files** with a `#define` prefix. A host test converted
+  30 of the 32 complete files to GLSL ES 3.10 and compiled them to SPIR-V, plus 5 of 5 composed
+  video variants. glslang rejects `#version 100`, so a transform is required. See
+  [docs/10](docs/10-shader-feasibility.md) and `tests/shader-host/`.
+- The **SPIR-V → PS4 shader binary** step is not demonstrated. `opengnm-psbc` does not build at
+  its current commit, so the shader path is unproven overall.
+- The GL subset that Kodi needs (buffers, FBOs, state, `glReadPixels`) is still the largest
+  unknown.
 - Every GNM result reported by other projects is on firmware 9.00 or on a PS4 Pro. None is on
   6.72. Phase 1 test `t_gnm` checks this first.
-- The license is now consistent: GPL-2.0-or-later, stated in `LICENSE.md`, with the license text
-  unchanged in `LICENSE`.
+- The license is consistent: GPL-2.0-or-later in `LICENSE.md`, license text unchanged in
+  `LICENSE`. libc++ (Apache-2.0 WITH LLVM-exception) does not force GPLv3; OpenSSL 3.x does.
 
 Everything hardware-related is still unverified. Nothing has been built or run on a console.

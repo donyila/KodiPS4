@@ -1,7 +1,16 @@
 # 11. Phase 1 test specifications
 
-Five independent tests. Each one is a separate PKG with the same skeleton, so a failure in one
-does not block the others. No Kodi code is involved.
+Five console tests and one host-only test. Each console test is a separate PKG with the same
+skeleton, so a failure in one does not block the others. No Kodi code is involved.
+
+| Test | Runs on | Status on 2026-12-10 |
+|---|---|---|
+| `t_pkg` | console | specified |
+| `t_usb` | console | specified |
+| `t_audio` | console | specified |
+| `t_net` | console | specified |
+| `t_shader_host` | **PC only** | partly executed: 30/32 shaders reach SPIR-V; psbc step blocked |
+| `t_gnm` | console | specified |
 
 **These are specifications, not results.** Nothing here has been built or run on a console.
 
@@ -423,7 +432,109 @@ Time box: 1 day.
 
 ---
 
-## 11.5 `t_gnm` — native GNM graphics
+## 11.5 `t_shader_host` — host-only shader conversion (no console)
+
+**Goal.** Turn real Kodi GLSL ES 1.00 shaders into SPIR-V and then into PS4 shader binaries,
+with recorded tool versions, before any console graphics work. This test runs on the PC and
+needs no PS4.
+
+**Why it exists.** The first version of this plan assumed one command was enough. It is not:
+glslang rejects `#version 100` for SPIR-V, and `opengnm-psbc` did not build at its current
+commit. Both facts were found by this test and are recorded in
+[10](10-shader-feasibility.md).
+
+It does **not** block `t_usb`, `t_audio` or `t_net`. Those need no shader work, and this test
+must not delay them.
+
+### Required tools and APIs
+
+| Item | Exact version used on 2026-12-10 |
+|---|---|
+| Kodi shader source | `xbmc/xbmc` master, `system/shaders/GLES/2.0/` (37 files) |
+| glslang | official release 16.7.0, `glslangValidator` 11:16.7.0 |
+| `opengnm-psbc` | commit `28697f0` |
+| Python | 3.x for the transform and the composition script |
+| No console, no OpenOrbis toolchain | — |
+
+### Source structure
+
+```
+tests/shader-host/
+  transform.py      # ES 1.00 -> ES 3.10, per stage
+  compose.py        # reproduces Kodi's InsertSource order for the video shader
+  run.sh            # downloads the shaders, runs the matrix, writes results.txt
+  results.txt       # the record of the last run
+  README.md         # how to run it and what each result means
+```
+
+No Kodi shader file is copied into this repository. `run.sh` downloads them.
+
+### Build and test commands
+
+```sh
+cd tests/shader-host
+./run.sh                 # writes results.txt and a summary table
+
+# single file, for debugging
+python3 transform.py in.vert vert > out.vert
+ glslangValidator -G -S vert --auto-map-locations out.vert -o out.vert.spv
+```
+
+The full matrix also composes the video shader and repeats it with the Kodi define prefixes
+(`XBMC_YV12`, `XBMC_NV12`, `KODI_LIMITED_RANGE`, `XBMC_DITHER`, `KODI_TONE_MAPPING_HABLE`,
+`KODI_TRANSFER_PQ`).
+
+### Expected output
+
+```
+stage  f  SUCCESS  gles_shader.vert                 spv=6328
+stage  f  SUCCESS  gles_shader_default.frag         spv=620
+stage  -  INCLUDE  gles_tonemap.frag                (spliced into the video shader)
+stage  f  FAIL     gles_shader_rgba_oes.frag        samplerExternalOES (Android only)
+...
+summary: converted=37 spv_ok=30 spv_fail=2 include_only=5 psbc_ok=0 psbc_blocked=30
+```
+
+### Test procedure
+
+1. Download the 37 files from Kodi master at a recorded commit.
+2. For each file: transform, compile with `-G`, record exit code, SPIR-V size and any error.
+3. Compose `gles_yuv2rgb_basic.frag` + tonemap + dither uniforms + dither body, then compile
+   with each define set.
+4. Build `opengnm-psbc` (host) and run every `.spv` through it with `-4`.
+5. Write `results.txt` with versions, commands and output.
+
+### Diagnostics and what each failure means
+
+| Output | Meaning | Action |
+|---|---|---|
+| `ES shaders for SPIR-V require version 310 or higher` | The transform did not run | Check `transform.py` |
+| `statement must appear first in es-profile shader` | `#version` is not line 1 | The transform must move it above the legal comment |
+| `non-opaque uniforms outside a block` | `-V` was used instead of `-G` | Use `-G` |
+| `samplerExternalOES` | Android external texture | Skip: not applicable to PS4 |
+| `config.mak: No such file` | psbc build is not complete at this commit | Record as blocked; do not patch silently |
+| psbc rejects OpenGL-flavour SPIR-V | Back end expects Vulkan-flavour | Record; the shader path stays unproven |
+
+### Pass / fail criteria
+
+| # | Check | Pass |
+|---|---|---|
+| 1 | Transform runs on all 37 files | 37/37 processed |
+| 2 | SPIR-V for every complete shader except the 2 Android-only ones | 30/30 |
+| 3 | Composed video shader with 5 define sets | 5/5 |
+| 4 | Every SPIR-V has magic `0x07230203` | 100 % |
+| 5 | `psbc` builds | `libpsbc.a` and the CLI exist |
+| 6 | `psbc -4` accepts the corpus | 30/30, or a written reason per file |
+
+Checks 1–4 pass today. Checks 5–6 fail today, and that is the recorded state.
+
+### Time box
+
+1 day for checks 1–4 (done). Unknown for 5–6 until the tool builds.
+
+---
+
+## 11.6 `t_gnm` — native GNM graphics
 
 **Goal.** Prove that the GPU can be driven from a `gd` app on 6.72, and that a shader compiled
 by `opengnm-psbc -4` loads and draws. This is the smallest possible version of the Phase 4
@@ -541,11 +652,15 @@ Time box: 3–5 days, including toolchain fights.
 | 2 | `t_usb` | `t_pkg` | Local playback is a core requirement; one day |
 | 3 | `t_audio` | `t_pkg` | Independent of graphics; gives design numbers early |
 | 4 | `t_net` | `t_pkg` | Independent; can run while `t_gnm` is being debugged |
-| 5 | `t_gnm` | `t_pkg`, host `glslang` + `psbc` | Highest risk, needs the most time; do it last so a hang does not block the others |
+| 5 | `t_shader_host` | host only | No console and no dependency on 1–4. Run it in parallel at any time; it must not delay them |
+| 6 | `t_gnm` | `t_pkg`, and `t_shader_host` check 5 | Highest risk, needs the most time; do it last so a hang does not block the others |
 
-`t_usb`, `t_audio` and `t_net` can run in any order after `t_pkg`. `t_gnm` must not start
-before the toolchain version is fixed, because its result is only meaningful with a recorded
-toolchain, opengnm and psbc commit.
+`t_usb`, `t_audio` and `t_net` can run in any order after `t_pkg`. `t_shader_host` is
+independent of all of them. `t_gnm` must not start before the toolchain version is fixed,
+because its result is only meaningful with a recorded toolchain, opengnm and psbc commit.
+
+If `t_shader_host` check 5 still fails when the others are finished, `t_gnm` still runs: it
+tests VideoOut and GNM with its own hand-written shader, and that result is useful on its own.
 
 ## 11.7 What Phase 1 does not test
 

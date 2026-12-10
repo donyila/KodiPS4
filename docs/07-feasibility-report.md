@@ -36,7 +36,8 @@ Facts, not assumptions:
 
 | Risk | Likelihood | Effect | Mitigation |
 |---|---|---|---|
-| Kodi's runtime GLSL cannot be mapped to GNM | Medium | Project stops at Phase 4 | Kodi's shaders are 37 GLSL ES 1.00 **files** with a `#define` prefix, so the set is enumerable and two compile paths exist (build-time cache, or `glslang` + `libpsbc` linked into the app). Prove it in Phase 4 with the real files, not a toy shader. Fallback: fixed shader set behind a `TARGET_PS4` path |
+| Kodi's runtime GLSL cannot be mapped to GNM | Medium-high (raised back) | Project stops at Phase 4 | **Front half tested:** 30 of 32 complete shader files convert from ES 1.00 to ES 3.10 and compile to SPIR-V with glslang 16.7.0, and 5 of 5 composed video variants pass. **Back half unproven:** `opengnm-psbc` does not build at commit `28697f0`, so no PS4 shader binary exists yet. See [10](10-shader-feasibility.md) §10.4 and §10.6 |
+| `opengnm-psbc` stays unbuildable, or rejects OpenGL-flavour SPIR-V | Medium | No compiler for PS4 shader binaries | Fix the build or vendor Mesa NIR/ACO ourselves; test early, it is cheap on the host |
 | The GL subset (buffers, FBOs, state, `glReadPixels`) is too large to emulate over GNM | Medium | Slipped schedule, not a stop | Measure in Phase 4 week 1 with a throw-away spike. Reuse the Kodi GUI draw pattern; keep the shim narrow |
 | `opengnm-psbc` works on FW 9.00 but not on 6.72 | Medium | Shader path needs rework | Test one `psbc` shader in `t_gnm` in Phase 1, before any Kodi work |
 | `opengnm` retail stubs (122 of 207 functions) hit a function Kodi needs | Medium | Missing capability | Check the function list against the renderer design in Phase 4; patch upstream if needed |
@@ -60,7 +61,9 @@ are still marked experimental) and on the scale of the platform layer:
 | Cross-compile all required libraries | 6–10 weeks |
 | Kodi configures and boots to log with a stub window system | 4–6 weeks |
 | Graphics (windowing + GL subset + GNM backend) | 2–4 months — the largest single block |
-| Shader path (build-time cache and/or runtime compile) | 3–6 weeks after the back end works |
+| Shader front end (transform + glslang) | started; 1–2 weeks to productise |
+| Shader back end (psbc build, OpenGL SPIR-V, corpus) | 2–6 weeks, unknown until the tool builds |
+| Shader cache and runtime fallback | 2–3 weeks after the back end works |
 | Input, storage, VFS, settings | 3–4 weeks |
 | Audio sink | 2–3 weeks |
 | Video playback tuning | 4–8 weeks |
@@ -81,9 +84,9 @@ Proceed, but staged, with a hard go/no-go after Phase 4 and a cheap early exit.
 2. Do not start the Kodi build until the toolchain, PKG install, USB access, audio and a
    GNM triangle are all demonstrated on this specific console.
 3. Treat the graphics stack as the project's main engineering problem, and attack it with
-   Kodi's real shader files and Kodi's real draw calls, not samples. The review lowered the
-   shader risk: the inputs are finitely many files and two compiler routes exist. The GL
-   subset is now the larger unknown.
+   Kodi's real shader files and Kodi's real draw calls, not samples. The front end
+   (GLSL → SPIR-V) is now measured; the back end (SPIR-V → PS4 binary) is blocked by a broken
+   tool build. The GL subset is still the largest unknown.
 4. Keep the integration surface small: new platform files, no edits to `guilib`,
    `VideoPlayer` or the library code except where the OS forces it. Every such edit goes in
    a patch file with a documented reason.

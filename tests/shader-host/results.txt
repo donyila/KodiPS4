@@ -1,0 +1,56 @@
+t_shader_host — host-only shader conversion test
+date: 2026-12-10T19:36:27Z
+kodi ref: master
+glslang: Glslang Version: 11:16.7.0
+opengnm-psbc: not given (SPIR-V -> PS4 step skipped)
+work dir: <work>
+
+shader files: 37
+
+stage    file                                   result
+frag     gles_convolution-4x4.frag              SPV_OK    6244 B
+frag     gles_convolution-6x6.frag              SPV_OK    9620 B
+-        gles_dither_body.frag                  INCLUDE (spliced into another shader)
+-        gles_dither_uniforms.frag              INCLUDE (spliced into another shader)
+frag     gles_gainmap.frag                      SPV_OK    3960 B
+vert     gles_gainmap.vert                      SPV_OK    1252 B
+-        gles_gamma.frag                        INCLUDE (spliced into another shader)
+frag     gles_gui_composite.frag                SPV_OK    5588 B
+vert     gles_gui_composite.vert                SPV_OK    1080 B
+-        gles_huesat.frag                       INCLUDE (spliced into another shader)
+frag     gles_retroplayer_composite.frag        SPV_OK    2856 B
+vert     gles_retroplayer_composite.vert        SPV_OK    1496 B
+vert     gles_shader.vert                       SPV_OK    6328 B
+vert     gles_shader_clip.vert                  SPV_OK    2728 B
+frag     gles_shader_default.frag               SPV_OK     620 B
+frag     gles_shader_fonts.frag                 SPV_OK    1432 B
+frag     gles_shader_multi.frag                 SPV_OK    1192 B
+frag     gles_shader_multi_111r_111r_blendcolor.frag SPV_OK    1540 B
+frag     gles_shader_multi_blendcolor.frag      SPV_OK    1348 B
+frag     gles_shader_multi_rgba_111r.frag       SPV_OK    1272 B
+frag     gles_shader_multi_rgba_111r_blendcolor.frag SPV_OK    1468 B
+frag     gles_shader_rgba.frag                  SPV_OK    1536 B
+frag     gles_shader_rgba_blendcolor.frag       SPV_OK    1176 B
+frag     gles_shader_rgba_bob.frag              SPV_OK    2664 B
+frag     gles_shader_rgba_bob_oes.frag          SPV_FAIL ERROR: <work>/out/gles_shader_rgba_bob_oes.frag.310.frag:28: 'samplerExternalOES' : required extension not requested: GL_OES_EGL_image_external_essl3
+frag     gles_shader_rgba_oes.frag              SPV_FAIL ERROR: <work>/out/gles_shader_rgba_oes.frag.310.frag:28: 'samplerExternalOES' : required extension not requested: GL_OES_EGL_image_external_essl3
+vert     gles_shader_simple.vert                SPV_OK    1864 B
+frag     gles_shader_texture.frag               SPV_OK    1032 B
+frag     gles_shader_texture_111r.frag          SPV_OK    1112 B
+frag     gles_shader_texture_noalpha.frag       SPV_OK    1088 B
+frag     gles_shader_texture_noblend.frag       SPV_OK     952 B
+-        gles_tonemap.frag                      INCLUDE (spliced into another shader)
+frag     gles_videofilter.frag                  SPV_OK     640 B
+vert     gles_videofilter.vert                  SPV_OK    1488 B
+vert     gles_yuv2rgb.vert                      SPV_OK    2328 B
+frag     gles_yuv2rgb_basic.frag                SPV_OK    2044 B
+frag     gles_yuv2rgb_bob.frag                  SPV_OK    5184 B
+
+composed video shader: gles_yuv2rgb_basic.frag + gles_tonemap.frag + gles_dither_uniforms.frag + gles_dither_body.frag
+-DXBMC_YV12                                          SPV_OK    2504 B
+-DXBMC_NV12                                          SPV_OK    2504 B
+-DXBMC_YV12 -DKODI_LIMITED_RANGE                     SPV_OK    2504 B
+-DXBMC_NV12 -DXBMC_DITHER -DKODI_TONE_MAPPING_HABLE  SPV_OK    3924 B
+-DXBMC_NV12 -DXBMC_DITHER -DKODI_TRANSFER_PQ         SPV_OK    3784 B
+
+summary: files=37 spv_ok=30 spv_fail=2 include_only=5 psbc_ok=0 psbc_fail=0 psbc_skipped=30

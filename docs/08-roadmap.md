@@ -21,13 +21,17 @@ Work, in the order given by [11-phase1-test-specs.md](11-phase1-test-specs.md):
 2. `t_usb` — list `/mnt/usb0…7`, open and read a file, report `errno`.
 3. `t_audio` — open `libSceAudioOut` at 48 kHz and play a 2 s sine; compare grain sizes.
 4. `t_net` — connect to an HTTP server, fetch 1 MB, report throughput; check DNS.
-5. `t_gnm` — clear the screen through GNM and flip at 60 Hz; then draw one triangle with a
+5. `t_shader_host` (PC only, no console) — convert Kodi's 37 shader files to ES 3.10, compile
+   them to SPIR-V with glslang, then through `opengnm-psbc -4`. It runs in parallel with 2–4 and
+   must not delay them.
+6. `t_gnm` — clear the screen through GNM and flip at 60 Hz; then draw one triangle with a
    shader compiled by `opengnm-psbc -4`.
 
-Each test is one PKG with the same skeleton, so a failure in one does not block the others.
+Each console test is one PKG with the same skeleton, so a failure in one does not block the
+others.
 
-Exit criterion: all five tests log a pass on klog, and the numbers are written into
-`docs/port-notes.md`.
+Exit criterion: all five console tests log a pass on klog, every `t_shader_host` check passes
+or has a written reason, and the numbers are written into `docs/port-notes.md`.
 
 ## Phase 2 — Dependency cross-compilation (6–10 weeks)
 
@@ -68,9 +72,10 @@ Goal: Kodi's GUI at 1920x1080 at a stable frame rate.
 
 Work:
 
-1. Week 1 spike: compile all 37 files in `system/shaders/GLES/2.0/` through `glslang`
-   (ESSL 100) and `opengnm-psbc -4` on the host, load them on the console, and draw with
-   one. If this fails, stop and write the result.
+1. Week 1 spike: finish the host pipeline. GLSL ES 1.00 → ES 3.10 transform and glslang are
+   tested (30/32 files). The open part is `opengnm-psbc`: make it build, confirm it takes
+   OpenGL-flavour SPIR-V, and compile the corpus. Then load two programs on the console and
+   draw with one. If the back end cannot be made to work, stop and write the result.
 2. `CRenderSystemGNM` against `libSceVideoOut` + GNM, with the GL subset that Kodi's GUI
    and video renderers call: buffers, textures, FBOs, blend/scissor state, uniforms,
    `glReadPixels`.

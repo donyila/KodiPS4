@@ -158,8 +158,80 @@ a test or an owner phase.
 5. **Legal reading.** `docs/06` is a technical reading, not legal advice. The open points are
    listed in §6.8.
 
+## 12.7 Follow-up review (2026-12-10): corrections after host testing
+
+This section records four more corrections. Three of them come from an actual host test with
+real Kodi shaders and a real glslang release; the fourth is a licensing correction.
+
+### E6. The proposed glslang command does not work on GLSL ES 1.00
+
+§10.3 of the first version said to run `glslangValidator -V -S vert` on Kodi's shaders. Tested:
+
+```
+ERROR: #version: ES shaders for SPIR-V require version 310 or higher
+ERROR: gles_shader.vert:21: '#version' : must occur first in shader
+```
+
+Two separate rules are broken: SPIR-V output needs ES 310 or newer, and in the ES profile
+`#version` must be the first token, so Kodi's 20-line comment header is also an error.
+
+**Fixed by a tested transform.** Results with glslang 16.7.0:
+
+| Result | Count |
+|---|---|
+| Complete shaders converted and compiled to SPIR-V | 30 of 32 |
+| Include-only fragments (no `#version`) | 5 |
+| Failures | 2, both `samplerExternalOES` (Android-only, not applicable to PS4) |
+| Composed video shader with real define prefixes | 5 of 5 |
+
+Also required: `-G` (OpenGL flavour), because `-V` rejects Kodi's plain uniforms with
+`'non-opaque uniforms outside a block'`. Commands, the full change list and the output are in
+[10](10-shader-feasibility.md) §10.3–10.4 and in `tests/shader-host/results.txt`.
+
+### E7. libc++ was wrongly listed as a GPLv3 trigger
+
+§6.3 and `LICENSE.md` said libc++ forces the combined work to GPLv3. That is wrong. libc++ is
+Apache-2.0 **WITH LLVM-exception**, and the exception explicitly permits combination with
+GPLv2 code. LLVM's Developer Policy says the license lets you "combine LLVM with code licensed
+under every other major open source license (including BSD, MIT, GPLv2, GPLv3…)".
+
+What actually forces GPLv3 is **OpenSSL 3.x**, which is Apache-2.0 with no exception, and
+GPL-3.0 code such as Samba. The documents now separate the two cases. The open point remains:
+the FSF has published no opinion on the LLVM exception. See §6.2 of [06](06-licensing.md).
+
+### E8. 37 files is not a variant enumeration
+
+§10.5 previously treated the file list as if it covered the runtime set. It does not: each
+program is a file plus a `#define` prefix plus inserted fragments. The document now says how
+the variants are collected (instrument `CShader::Compile` in a Linux build and exercise a fixed
+script), and what happens on a cache miss (fail the program visibly, log the hash and source;
+never substitute a different shader).
+
+### E9. The shader back end was assumed to work
+
+§10.3 previously said `opengnm-psbc` would compile the SPIR-V. Tested: the host build fails at
+commit `28697f0` (no `config.mak`; missing `u_format_gen.h`, `u_format_pack.h`,
+`builtin_types.h`, `util/shader_stats.h`, `vk_struct_type_cast.h`; `pthread_barrier_t` needs
+`_GNU_SOURCE`). 2 of 477 objects build; no library, no CLI.
+
+**Effect on the rating.** The first version lowered the shader risk to "medium" and said the
+GL subset was the larger unknown. That is now corrected: only the **front half** (GLSL →
+SPIR-V) is measured. The **back half** (SPIR-V → PS4 shader binary) has no verified tool. The
+shader path as a whole is **unproven**, and the Phase 4 gate is unchanged.
+
+### Host test kept in the repository
+
+`tests/shader-host/` holds `transform.py`, `compose.py`, `runner.py`, `run.sh`, `README.md` and
+the last `results.txt`. The test downloads Kodi's shaders at run time; no Kodi file is copied
+in. It is listed as test `t_shader_host` in [11](11-phase1-test-specs.md) §11.5 and does not
+block the USB, audio or network tests.
+
 ## Sources
 
+- <https://github.com/KhronosGroup/glslang/releases/tag/16.7.0>
+- <https://llvm.org/docs/DeveloperPolicy.html>
+- <https://llvm.org/LICENSE.txt>
+- <https://github.com/PS4-OpenGNM/opengnm-psbc>
 - <https://github.com/xbmc/xbmc/blob/master/xbmc/guilib/Shader.cpp>
 - <https://github.com/xbmc/xbmc/tree/master/system/shaders/GLES/2.0>
 - <https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/blob/master/samples/audio-wav/audio-wav/main.cpp>

@@ -37,16 +37,37 @@ Two dependencies are incompatible with GPL version 2 alone:
 
 | License | With GPL-2.0-only | With GPL-2.0-or-later |
 |---|---|---|
-| Apache-2.0 | **Incompatible.** The FSF cites the patent-termination and indemnification terms. The Apache Foundation agrees the FSF never accepted it. | **Compatible**: the FSF says "Any GNU license, version N, subsumes the Apache 2.0 license provided N is at least 3". The combined work is GPLv3. |
+| Apache-2.0 (no exception) | **Incompatible.** The FSF cites the patent-termination and indemnification terms. The Apache Foundation agrees the FSF never accepted it. | **Compatible**: the FSF says "Any GNU license, version N, subsumes the Apache 2.0 license provided N is at least 3". The combined work is GPLv3. |
+| Apache-2.0 **WITH LLVM-exception** | **Designed to be compatible.** The exception waives Apache §3 and §9 for a combined work with GPLv2 when a court finds a conflict. The LLVM Developer Policy says the license lets you "combine LLVM with code licensed under every other major open source license (including BSD, MIT, GPLv2, GPLv3…)". | Compatible |
 | GPL-3.0 | **Incompatible.** The FSF says "GPLv3 is not compatible with GPLv2 by itself". | **Compatible** through the "or later" option: the combined work is GPLv3. |
 | LGPL-2.1 | Compatible (LGPL-2.1 §3 allows GPLv2 terms). | Compatible. |
 | LGPL-3.0 | **Incompatible with GPLv2-only.** | Compatible through GPLv3. |
 
-So the "or later" grant is not a formality. Without it, OpenSSL 3.x (Apache-2.0) and
-libsmbclient (LGPL-3.0-or-later, and GPL-3.0-or-later parts in Samba) could not be shipped.
+So the "or later" grant is not a formality. Without it, OpenSSL 3.x (Apache-2.0, no
+exception) and libsmbclient (LGPL-3.0-or-later, with GPL-3.0-or-later parts in Samba) could
+not be shipped.
 
-**Statement we can support:** a build that contains Apache-2.0 or GPL-3.0 code is conveyed
-under GPL-3.0-or-later. We do not claim that GPLv2 alone can cover such a build.
+### Apache-2.0 alone and Apache-2.0 with the LLVM exception are different
+
+This distinction was wrong in the first version of this document.
+
+| Library | License | Needs GPLv3 for the combination? |
+|---|---|---|
+| OpenSSL 3.x | Apache-2.0 only | **Yes** |
+| Samba / libsmbclient | GPL-3.0-or-later / LGPL-3.0-or-later | **Yes** |
+| libc++, compiler-rt (LLVM runtimes) | Apache-2.0 **WITH LLVM-exception** | **No.** The exception exists for this case. |
+
+**Statement we can support:** a build that links OpenSSL 3.x, or GPL-3.0 code, is conveyed
+under GPL-3.0-or-later. libc++ does **not** by itself force GPLv3, and it does not force it for
+the whole binary. We do not claim that GPLv2 alone can cover the build while OpenSSL is in it.
+
+**Open point, recorded as uncertainty:** the FSF has published no opinion on the LLVM
+exception. LLVM's statement that the combination is allowed is LLVM's reading, not the FSF's.
+If we ever want a GPLv2-only claim, this needs a lawyer. We do not make that claim here.
+Also, the LLVM policy's "Legacy License Structure" section says the runtime libraries
+(`compiler_rt`, libc++, libclc) are additionally available under MIT. If that dual-license
+statement applies to the libc++ version we build, the question disappears entirely. It must be
+checked in `libcxx/LICENSE.TXT` at the build version, not assumed.
 
 ## 6.3 Dependency licenses
 
@@ -62,7 +83,7 @@ Column "PS4 status" comes from [03-dependencies.md](03-dependencies.md).
 | Fontconfig | MIT-like | Yes | Notice |
 | SQLite | Public domain | Yes | None |
 | libcurl | curl license (MIT-like) | Yes | Notice |
-| OpenSSL 3.x | Apache-2.0 | Yes, **through GPLv3** | Notice; the combined binary is GPLv3. Do not use OpenSSL 1.1.x, whose old license is GPL-incompatible. |
+| OpenSSL 3.x | Apache-2.0 **only** (no exception) | Yes, **through GPLv3** — this is the dependency that forces it | Notice; the combined binary is GPLv3 while OpenSSL is in it. Do not use OpenSSL 1.1.x, whose old license is GPL-incompatible. |
 | Samba (suite) | GPL-3.0-or-later for most files | Yes, **through GPLv3** | Full source of the files we use |
 | libsmbclient | LGPL-3.0-or-later | Yes, **through GPLv3** | Source, plus the ability to relink the library (LGPL §4). A static link needs the object files or the source and build scripts. |
 | libsmb2 | LGPL-2.1-or-later | Yes | Source and relink ability |
@@ -74,7 +95,7 @@ Column "PS4 status" comes from [03-dependencies.md](03-dependencies.md).
 | zlib | zlib license | Yes | Notice |
 | libdvdread, libdvdnav | GPL-2.0-or-later | Yes | Source; we may drop them (no optical drive) |
 | musl (OpenOrbis fork) | MIT | Yes | Notice |
-| libc++ (LLVM) | Apache-2.0 WITH LLVM-exception | Yes | Notice. The LLVM exception removes the main GPLv2 conflict, but the Apache-2.0 base still points us at GPLv3 for the combined binary. |
+| libc++ (LLVM) | Apache-2.0 **WITH LLVM-exception** | **Yes, including with GPLv2.** The exception waives Apache §3/§9 for a GPLv2 combination. LLVM's policy: the license can be combined with GPLv2 and GPLv3. FSF has no published opinion (see above) | Notice. It does **not** force GPLv3 |
 | glslang (proposed, see [10](10-shader-feasibility.md)) | BSD-3-Clause for the core; Apache-2.0 for some helper parts | Yes | Notice |
 | Mesa (proposed, via `opengnm-psbc`) | MIT | Yes | Notice |
 | `opengnm`, `opengnm-psbc`, `vulkan-ps4` (proposed) | MIT | Yes | Notice |
@@ -87,7 +108,7 @@ Column "PS4 status" comes from [03-dependencies.md](03-dependencies.md).
 | Phase 0 said | Correct position | Effect |
 |---|---|---|
 | "Samba / libsmbclient — GPL-3.0" | Samba is mostly GPL-3.0-or-later; **libsmbclient itself is LGPL-3.0-or-later** (distributions record "GPL-3.0-or-later AND LGPL-3.0-or-later" for the package) | Both are fine through GPLv3. libsmbclient adds the LGPL relink duty, not the full GPLv3 duty, on the library itself. |
-| "OpenSSL Apache-2.0 — mark the work GPLv3 if Apache-2.0 code is combined" | Correct, but it applies to **any** Apache-2.0 part, including libc++, so the GPLv3 statement is not conditional in practice | Say "GPL-3.0-or-later" for distributed binaries |
+| "OpenSSL Apache-2.0 — mark the work GPLv3 if Apache-2.0 code is combined" | Correct for OpenSSL 3.x, which has no exception. **Not** correct for libc++, which carries the LLVM exception. The first version of this document folded the two together | Say "GPL-3.0-or-later" while OpenSSL 3.x or GPL-3.0 code is in the build. Do not say that libc++ causes it |
 | "`LICENSE` at the root contains GPL-2.0-or-later text" | A license text cannot contain the "or later" sentence | `LICENSE` (text) + `LICENSE.md` (grant) |
 
 ## 6.4 Sony code — the hard line
@@ -141,7 +162,11 @@ would be sufficient.
 ## 6.8 What this document does not decide
 
 - Whether Apache-2.0 and GPL-2.0-or-later combination needs a lawyer's sign-off for a
-  public release. The FSF position is clear; our reading of it is not advice.
+  public release. The FSF position is clear for plain Apache-2.0; our reading of it is not
+  advice.
+- Whether Apache-2.0 WITH LLVM-exception is GPLv2-compatible in the FSF's view. No FSF
+  statement exists; LLVM's own policy says it is. We do not rely on the difference today,
+  because OpenSSL already puts the build on GPLv3.
 - Whether the console terms of use permit the use of undocumented firmware calls.
 - Whether the OFL font may be embedded in a UI skin without a renaming discussion (we do not
   modify the font, so this is low risk).

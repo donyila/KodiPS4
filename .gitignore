@@ -46,3 +46,4 @@ artifacts/*
 # These must stay last: a later rule would override them.
 !artifacts/IV0000-KODI00001_00-KODIPS4NATIVE000.pkg
 !artifacts/IV0000-KODI00002_00-KODIDIAG00000001.pkg
+!artifacts/IV0000-KODI00003_00-KODIGPUTEST00001.pkg

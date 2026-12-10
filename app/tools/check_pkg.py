@@ -194,7 +194,11 @@ def main():
                 continue
             if blob.startswith(PNG_MAGIC):
                 have_icon = True
-                print("Contains:   icon0.png           %d bytes (entry %d)" % (len(blob), index))
+                icon_size = struct.unpack(">II", blob[16:24])
+                print("Contains:   icon0.png           %d bytes, %dx%d (entry %d)"
+                      % (len(blob), icon_size[0], icon_size[1], index))
+                if icon_size != (512, 512):
+                    fail("icon0.png is %dx%d, the console wants 512x512" % icon_size)
                 continue
             parsed = parse_sfo(blob)
             if parsed is None and blob[:1] == b"\x00":

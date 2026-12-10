@@ -7,9 +7,16 @@ It draws with the CPU into `libSceVideoOut` display buffers, so it needs no
 GNM, no shader compiler and no GPU renderer. It reads a DualShock 4 with
 `libScePad`.
 
-The directory also builds a second, smaller application, **Stage B**, which
-shows one screen, needs no controller and exits by itself. Use it to separate a
-package problem from an application problem.
+The directory also builds two test applications:
+
+- **Stage B**: one screen, no controller, exits by itself. It tells a package
+  problem apart from an application problem.
+- **Stage C (GPU)**: draws a test scene on the GPU with OpenGL ES 2.0 through
+  `libScePigletv2VSH`, presents it with vsync, and then shows a CPU report of
+  every step. It has its own TITLE_ID, so it does not touch the main build.
+
+All three use the official Kodi icon (`icon.png` at the repository root) as
+`sce_sys/icon0.png`.
 
 ## What it shows
 
@@ -33,6 +40,20 @@ Stage B diagnostic (`KodiPS4 Stage B Test`):
 - Runs for 20 seconds, releases everything and returns to the home screen.
 - Uses no controller, no user service, no GNM and no shader.
 
+Stage C GPU test (`KodiPS4 GPU Test`):
+
+- Loads `libScePigletv2VSH.sprx` and creates an EGL display, surface and
+  OpenGL ES 2.0 context at 1920x1080.
+- Draws a GPU scene: background, a header, eight colour bars, four coloured
+  rectangles, a moving square, a progress bar and readable text.
+- Presents with a vsynced swap, logs the frame rate, and stops after 45
+  seconds or when CIRCLE is pressed.
+- Frees the context, unloads the module, and then draws a CPU report screen
+  with the result of every step and its error code.
+- The drawing uses `glClear` with `glScissor`: solid rectangles, and text made
+  of one clear per run of glyph pixels. That needs no shader program (see the
+  GPU section below).
+
 ## Requirements
 
 - OpenOrbis PS4 Toolchain **v0.5.4** (`toolchain-llvm-18.tar.gz` from the
@@ -55,7 +76,8 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 cd app
 make            # main application: ELF, eboot.bin, pkg.gp4, PKG
 make diag       # Stage B diagnostic: ELF, eboot.bin, pkg.gp4, PKG
-make verify     # both PKGs: ELF, package tree, support modules, metadata
+make gpu        # Stage C GPU test: ELF, eboot.bin, pkg.gp4, PKG
+make verify     # all three PKGs: ELF, package tree, support modules, metadata, icon
 ```
 
 Outputs, all in `app/build/` (not in Git):
@@ -68,6 +90,9 @@ Outputs, all in `app/build/` (not in Git):
 | `stage-b/kodi-ps4-stage-b.elf` | Stage B ELF |
 | `stage-b/eboot.bin` | Stage B SELF image |
 | `stage-b/IV0000-KODI00002_00-KODIDIAG00000001.pkg` | Stage B PKG |
+| `gpu/kodi-ps4-gpu-test.elf` | Stage C ELF |
+| `gpu/eboot.bin` | Stage C SELF image |
+| `gpu/IV0000-KODI00003_00-KODIGPUTEST00001.pkg` | Stage C PKG |
 
 The build steps, in order:
 
@@ -76,7 +101,9 @@ The build steps, in order:
    against `crt1.o` and the SCE import stubs.
 3. `create-fself` turns the ELF into `eboot.bin`.
 4. `PkgTool.Core sfo_new` / `sfo_setentry` writes `sce_sys/param.sfo`.
-5. `tools/make_icon0.py` draws a 512x512 `sce_sys/icon0.png`.
+5. `tools/make_icon0.py` reads the official `icon.png` from the repository root
+   and writes a 512x512 RGBA `sce_sys/icon0.png`. The source file is not
+   changed.
 6. Three support files are copied from `$OO_PS4_TOOLCHAIN/samples/hello_world`:
    `sce_module/libc.prx`, `sce_module/libSceFios2.prx` and
    `sce_sys/about/right.sprx`.
@@ -109,8 +136,51 @@ Stage B diagnostic:
 | CATEGORY | gd |
 | SYSTEM_VER | 0 |
 
-The two applications have different TITLE_IDs, so both can be installed at the
-same time.
+Stage C GPU test:
+
+| Field | Value |
+|---|---|
+| TITLE | KodiPS4 GPU Test |
+| TITLE_ID | KODI00003 |
+| CONTENT_ID | IV0000-KODI00003_00-KODIGPUTEST00001 |
+| VERSION | 01.00 |
+| APP_TYPE | 1 (application) |
+| CATEGORY | gd |
+| SYSTEM_VER | 0 |
+
+The three applications have different TITLE_IDs, so all of them can be
+installed at the same time.
+
+## GPU rendering: what the toolchain gives us, and what it does not
+
+The OpenOrbis toolchain v0.5.4 provides two ways to reach the GPU:
+
+1. **`libSceGnmDriver`**: the stub library and `orbis/GnmDriver.h` exist, and
+   the header declares real functions (`sceGnmDrawInitDefaultHardwareState350`,
+   `sceGnmSetVsShader`, `sceGnmSubmitAndFlipCommandBuffers`, ...). But
+   `orbis/_types/gnm.h` contains only one small type, there is no GNM sample in
+   `samples/`, and there is no PSSL/PSBC shader compiler and no precompiled
+   shader binary anywhere in the release. A GNM draw needs a shader binary and
+   a render target setup that the toolchain does not provide, so a correct GNM
+   program cannot be built from the toolchain alone.
+2. **`libScePigletv2VSH`**: OpenGL ES 2.0 and EGL 1.4 as a system library, with
+   headers (`orbis/Pigletv2VSH.h`, `EGL/`, `GLES2/`), an import stub and a full
+   sample in `samples/piglet`. This path needs no shader compiler at build
+   time, but on the PS4 the only way to give the driver a shader is
+   `glShaderBinary` (PSSL format), and the system shader table symbol cannot be
+   used from a plain C build. So Stage C does not use a shader program at all.
+
+Stage C therefore tests the GPU with the calls that need no shader:
+`glViewport`, `glScissor`, `glClearColor`, `glClear` and `eglSwapBuffers`.
+Those calls still go through the GPU driver, the GPU command stream and the
+GPU render target, so a correct picture proves that the GPU is initialized,
+that commands are submitted and that presentation with vsync works.
+
+The exact missing component for a full shader-based renderer is a **PS4
+shader binary compiler** (PSBC/PSSL) or a set of ready shader binaries. The
+smallest next step is to add one: compile two small shaders offline, commit
+the resulting `.sb` files, and load them with `glShaderBinary` in the same
+Stage C program, or build a GNM renderer with the same shaders.
 
 ### Why the ID changed (CE-32957-6)
 
@@ -178,14 +248,15 @@ public Orbis libraries that firmware 6.72 provides.
 
 Built on the Freebuff Linux VM on 2026-12-10:
 
-| Item | Main | Stage B |
-|---|---|---|
-| Toolchain | OpenOrbis v0.5.4, commit `0a1aaf9d` | same |
-| Compiler | clang 18.1.8, ld.lld 18.1.8 | same |
-| ELF | 142272 bytes | 124592 bytes |
-| eboot.bin | 121600 bytes | 103760 bytes |
-| PKG | 6619136 bytes | 6619136 bytes |
-| PKG SHA-256 | `2a2066c0d33c23375940f37d8823ec7cc735a1b60f230f717d1ff775ba40f0ae` | `ba43ea51aa19d231f617a0afa9c4da526f6aafd0e13b54b7cf10cac7bcc678d9` |
+| Item | Main | Stage B | Stage C (GPU) |
+|---|---|---|---|
+| Toolchain | OpenOrbis v0.5.4, commit `0a1aaf9d` | same | same |
+| Compiler | clang 18.1.8, ld.lld 18.1.8 | same | same |
+| ELF | 142272 bytes | 124592 bytes | 127008 bytes |
+| eboot.bin | 121600 bytes | 103760 bytes | 106752 bytes |
+| PKG | 6619136 bytes | 6619136 bytes | 6619136 bytes |
+| PKG SHA-256 | `158e2045a349476566ea4bac09b8ceb7fd112fc5840ef9e0eb754f050a4ca11c` | `8615dd5c2e1cfc830014ec770b5b050ee1f11ae066d1a595a55936e31ce4caa5` | `1a60f3d018aff31fe0cd1b3259f576ccb3f399d24b8cc4f780e2a84d9b1820a7` |
+| icon0.png | 512x512, from `icon.png` | same | same |
 
 A rebuild does not produce the same PKG bytes: `create-gp4` writes a build
 timestamp into `pkg.gp4`, and `eboot.bin` contains the compile date. Both PKGs
@@ -202,8 +273,18 @@ Verified on the host (`make verify` exit 0, `pkg_validate` all `[OK]`):
 - Header CONTENT_ID, `param.sfo` CONTENT_ID and the file name agree and follow
   the console rules.
 
-This is a host build. Neither application has been run on a PS4. Nothing in
-this repository proves that they start, draw or exit on Orbis OS.
+- `icon0.png` in all three PKGs is 512x512 and is byte-identical to the file
+  made from the official `icon.png`.
+
+Console status:
+
+- The main application was tested on a PS4 Slim CUH-2116A, firmware 6.72,
+  GoldHEN 2.4b16.5: it installs, starts, draws, reads the controller, draws the
+  colour bars and exits to the home screen. Stage B was not retested after that
+  result.
+- Stage C has **not** been run on a PS4. Its build, its package content and its
+  metadata are checked on the host only. The GPU code path, the module load and
+  the EGL calls are unproven until it is run on the console.
 
 ## Install on the console (manual step)
 
@@ -225,6 +306,23 @@ If the old build is still installed, delete it from the home screen first
    with title, version and status, controller navigation, CIRCLE back, and
    "Exit to PS4 menu".
 
+Stage C GPU test:
+
+1. Copy `IV0000-KODI00003_00-KODIGPUTEST00001.pkg` to the USB drive (same
+   drive as above) and install it with **Settings → GoldHEN → Package
+   Installer**.
+2. Start **KodiPS4 GPU Test** and wait a few seconds.
+3. Expected on success: a dark screen with eight colour bars, four coloured
+   rectangles, an orange square that moves left and right, a green progress
+   bar and white text with the GL version, renderer name, frame number and
+   FPS. The scene ends after 45 seconds, or when you press CIRCLE or OPTIONS.
+4. After the scene, a report screen shows every step with OK or FAIL and an
+   error code, the number of frames, the average FPS, and the GL strings.
+   Press CROSS to return to the home screen.
+5. If the GPU step fails, the report screen shows the failing call and its
+   error code. Report those lines, plus the `stage-gpu:` lines from the kernel
+   log (`/dev/klog`).
+
 If an application still fails, keep the console on and read the kernel log.
 `printf` output goes to the kernel log. Use GoldHEN's log viewer (or FTP to
 `/dev/klog`), and report the `stage-b:` or application lines and the last line
@@ -235,10 +333,11 @@ before the failure.
 ```
 app/
   Makefile              build, package, verify (main and Stage B)
-  src/main.c            main application
+  src/main.c            main application (CPU renderer)
   src/stage_b.c         Stage B diagnostic application
+  src/stage_gpu.c       Stage C GPU test (OpenGL ES 2.0 through Piglet)
   src/font8x8.h         8x8 bitmap font (public domain, see header)
-  tools/make_icon0.py   icon0.png generator
+  tools/make_icon0.py   makes sce_sys/icon0.png from the official icon.png
   tools/check_pkg.py    PKG structure, support module and metadata check
 ```
 

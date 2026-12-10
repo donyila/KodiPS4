@@ -85,7 +85,7 @@ emulated, or that any of it works on 6.72. Those are Phase 4 questions with a sp
 
 ## 4.4 What the port must provide besides shaders
 
-`glCompileShader` is the visible part. The bigger part is the GL subset that Kodi's GUIL
+`glCompileShader` is the visible part. The bigger part is the GL subset that Kodi's GUI
 renderer and video renderers call. From the renderer sources, that includes at least:
 buffers and vertex attributes (`glGenBuffers`, `glVertexAttribPointer`, `glDrawElements`),
 textures (`glTexImage2D`, `glTexSubImage2D`, `glPixelStorei`, `glGenerateMipmap`),

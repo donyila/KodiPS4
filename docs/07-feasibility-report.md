@@ -37,7 +37,7 @@ Facts, not assumptions:
 | Risk | Likelihood | Effect | Mitigation |
 |---|---|---|---|
 | Kodi's runtime GLSL cannot be mapped to GNM | Medium | Project stops at Phase 4 | Kodi's shaders are 37 GLSL ES 1.00 **files** with a `#define` prefix, so the set is enumerable and two compile paths exist (build-time cache, or `glslang` + `libpsbc` linked into the app). Prove it in Phase 4 with the real files, not a toy shader. Fallback: fixed shader set behind a `TARGET_PS4` path |
-| The GL subset (buffers, FBOs, state, `glReadPixels`) is too large to emulate over GNM | Medium | Slipped schedule, not a stop | Measure in Phase 4 week 1 with a throw-away spike. Reuse the Kodi GUIL draw pattern; keep the shim narrow |
+| The GL subset (buffers, FBOs, state, `glReadPixels`) is too large to emulate over GNM | Medium | Slipped schedule, not a stop | Measure in Phase 4 week 1 with a throw-away spike. Reuse the Kodi GUI draw pattern; keep the shim narrow |
 | `opengnm-psbc` works on FW 9.00 but not on 6.72 | Medium | Shader path needs rework | Test one `psbc` shader in `t_gnm` in Phase 1, before any Kodi work |
 | `opengnm` retail stubs (122 of 207 functions) hit a function Kodi needs | Medium | Missing capability | Check the function list against the renderer design in Phase 4; patch upstream if needed |
 | Piglet is the only workable GL path, forcing `gde` and 768 MiB | Medium | Memory pressure on libraries with big textures | Measure Kodi's real RSS early. Reduce texture cache. Prefer own GNM |

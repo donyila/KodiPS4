@@ -64,7 +64,7 @@ running Kodi. **Do not guess the list from the source.**
 Use `glslang` as a library or as `glslangValidator` on the host:
 
 ```
-glslangValidator -V --client opengl100 -S vert gles_shader.vert -o shader.vert.spv
+glslangValidator -V -S vert gles_shader.vert -o shader.vert.spv
 ```
 
 Points to watch: the sources are **ESSL 1.00** (`#version 100`, `precision mediump float`,
@@ -119,7 +119,7 @@ The renderer must, for each program:
 
 1. Build the shader resource table: sampler slots for `m_samp0`/`m_samp1`, a constant buffer
    or immediate constants for the matrices and colour uniforms.
-2. Generate the fetch shader from the vertex attribute layout that Kodi's GUIL uses
+2. Generate the fetch shader from the vertex attribute layout that Kodi's GUI uses
    (`pos`, `col`, `tex`), with opengnm's GCN assembler.
 3. Patch uniforms per draw. Kodi uses individual `glUniform*` calls, so the shim must keep a
    shadow copy and write it into the constant buffer or user data at bind time.

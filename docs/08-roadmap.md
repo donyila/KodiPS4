@@ -71,7 +71,7 @@ Work:
 1. Week 1 spike: compile all 37 files in `system/shaders/GLES/2.0/` through `glslang`
    (ESSL 100) and `opengnm-psbc -4` on the host, load them on the console, and draw with
    one. If this fails, stop and write the result.
-2. `CRenderSystemGNM` against `libSceVideoOut` + GNM, with the GL subset that Kodi's GUIL
+2. `CRenderSystemGNM` against `libSceVideoOut` + GNM, with the GL subset that Kodi's GUI
    and video renderers call: buffers, textures, FBOs, blend/scissor state, uniforms,
    `glReadPixels`.
 3. The shader path, decided by the spike:

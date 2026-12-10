@@ -40,4 +40,8 @@ __pycache__/
 *.swp
 
 # Downloadable build artifacts
-artifacts/
+artifacts/*
+
+# The verified native test PKG is tracked so it can be downloaded from GitHub.
+# This must stay last: a later rule would override it.
+!artifacts/IV0000-KODIP0001_00-KODIPS4NATIVE000.pkg

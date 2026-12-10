@@ -2,7 +2,7 @@
 
 Native port of Kodi Media Center to Sony PlayStation 4 (Orbis OS), packaged as an installable PKG.
 
-**Status: Phase 0 (research and planning) is complete and was reviewed. Phase 1 specifications are written. No application code exists yet and no Kodi code has been modified.**
+**Status: Phase 0 (research and planning) is complete and was reviewed. Phase 1 has started: a native PS4 test application and an installable PKG exist in [app/](app/README.md). No Kodi code has been modified.**
 
 Licensed under GPL-2.0-or-later. See [LICENSE.md](LICENSE.md) and [LICENSE](LICENSE).
 
@@ -45,6 +45,7 @@ A standalone native Kodi application, installed from a PKG, that supports:
 | [docs/10-shader-feasibility.md](docs/10-shader-feasibility.md) | GLSL to PS4 shader binaries: what can be reused, the exact path, what is unproven |
 | [docs/11-phase1-test-specs.md](docs/11-phase1-test-specs.md) | Specifications for the five Phase 1 console tests and one host shader test |
 | [docs/12-phase0-review.md](docs/12-phase0-review.md) | Review of Phase 0: corrections, downgraded claims, open items |
+| [app/README.md](app/README.md) | Native PS4 test application: source, build, PKG, install steps |
 
 ## Project rules
 

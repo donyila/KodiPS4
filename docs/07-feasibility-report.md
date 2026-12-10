@@ -36,7 +36,10 @@ Facts, not assumptions:
 
 | Risk | Likelihood | Effect | Mitigation |
 |---|---|---|---|
-| Kodi's runtime GLSL cannot be mapped to GNM | Medium-high | Project stops at Phase 4 | Prove it in Phase 4 with the real Kodi shader set, not a toy shader. Fallback: reduce to a fixed shader set and patch `CShader` to look up precompiled binaries |
+| Kodi's runtime GLSL cannot be mapped to GNM | Medium | Project stops at Phase 4 | Kodi's shaders are 37 GLSL ES 1.00 **files** with a `#define` prefix, so the set is enumerable and two compile paths exist (build-time cache, or `glslang` + `libpsbc` linked into the app). Prove it in Phase 4 with the real files, not a toy shader. Fallback: fixed shader set behind a `TARGET_PS4` path |
+| The GL subset (buffers, FBOs, state, `glReadPixels`) is too large to emulate over GNM | Medium | Slipped schedule, not a stop | Measure in Phase 4 week 1 with a throw-away spike. Reuse the Kodi GUIL draw pattern; keep the shim narrow |
+| `opengnm-psbc` works on FW 9.00 but not on 6.72 | Medium | Shader path needs rework | Test one `psbc` shader in `t_gnm` in Phase 1, before any Kodi work |
+| `opengnm` retail stubs (122 of 207 functions) hit a function Kodi needs | Medium | Missing capability | Check the function list against the renderer design in Phase 4; patch upstream if needed |
 | Piglet is the only workable GL path, forcing `gde` and 768 MiB | Medium | Memory pressure on libraries with big textures | Measure Kodi's real RSS early. Reduce texture cache. Prefer own GNM |
 | musl gaps (`iconv` tables, `getaddrinfo`, `mkstemp`, GNU extensions) | Medium | Many small build failures | Fix in patient rounds; keep a running `docs/port-notes.md` |
 | Samba cannot be cross-compiled | High | No SMB | libsmb2 replacement, already designed in [05](05-component-matrix.md) |
@@ -56,7 +59,8 @@ are still marked experimental) and on the scale of the platform layer:
 | Toolchain bring-up, PKG install, first hardware tests | 2–4 weeks |
 | Cross-compile all required libraries | 6–10 weeks |
 | Kodi configures and boots to log with a stub window system | 4–6 weeks |
-| Graphics (windowing + renderer + shader path) | 3–6 months — the risk |
+| Graphics (windowing + GL subset + GNM backend) | 2–4 months — the largest single block |
+| Shader path (build-time cache and/or runtime compile) | 3–6 weeks after the back end works |
 | Input, storage, VFS, settings | 3–4 weeks |
 | Audio sink | 2–3 weeks |
 | Video playback tuning | 4–8 weeks |
@@ -76,8 +80,10 @@ Proceed, but staged, with a hard go/no-go after Phase 4 and a cheap early exit.
    the environment.
 2. Do not start the Kodi build until the toolchain, PKG install, USB access, audio and a
    GNM triangle are all demonstrated on this specific console.
-3. Treat the shader question as the project's main engineering problem, and attack it with
-   Kodi's real shaders, not samples.
+3. Treat the graphics stack as the project's main engineering problem, and attack it with
+   Kodi's real shader files and Kodi's real draw calls, not samples. The review lowered the
+   shader risk: the inputs are finitely many files and two compiler routes exist. The GL
+   subset is now the larger unknown.
 4. Keep the integration surface small: new platform files, no edits to `guilib`,
    `VideoPlayer` or the library code except where the OS forces it. Every such edit goes in
    a patch file with a documented reason.

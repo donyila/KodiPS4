@@ -13,7 +13,7 @@ Status legend:
 
 | Library | Version in Kodi | Use in Kodi | PS4 status | Notes |
 |---|---|---|---|---|
-| FFmpeg | master, built from `tools/depends` | Demux, decode, resample | Needs work | Big build. Must disable `vaapi`, `vdpau`, `drm`, `v4l2`, `x11`, `alsa`, `pulse`, `sdl2`, `iconv` auto-detect. Software decode only at first |
+| FFmpeg | master, built from `tools/depends` | Demux, decode, resample | Needs work | Big build. Must disable `vaapi`, `vdpau`, `drm`, `v4l2`, `x11`, `alsa`, `pulse`, `sdl2`, `iconv` auto-detect. Software decode only at first. **Never** `--enable-nonfree`: it makes the binary unredistributable (see [06](06-licensing.md)) |
 | libass | ≥ 0.15 | Subtitle rendering | Portable | Needs FreeType + FriBidi + HarfBuzz |
 | FreeType | 2.x | Fonts, UI, libass | Portable | OpenOrbis ships FreeType headers and a sample |
 | FriBidi | 1.x | Bidirectional text | Portable | Required for Persian/Arabic and Hebrew |
@@ -57,7 +57,20 @@ Status legend:
 the target build. Kodi already does this for cross builds, so this works if our toolchain
 file sets `CMAKE_CROSSCOMPILING` and `HOST_CAN_EXECUTE_TARGET=OFF`.
 
-## 3.4 Cross-compiling strategy
+## 3.4 Graphics-path libraries (not Kodi dependencies)
+
+These are new since the Phase 0 review. They are not in Kodi's dependency list; they belong
+to the PS4 renderer ([10](10-shader-feasibility.md)).
+
+| Library | Role | License | PS4 status |
+|---|---|---|---|
+| `opengnm` | `sceGnm*` API layer over the firmware `libSceGnmDriver` | MIT | Builds with OpenOrbis; author reports FW 9.00 hardware validation. 122 of 207 functions are stubs on retail |
+| `opengnm-psbc` | SPIR-V → PS4 shader binary (Mesa NIR + ACO) | MIT | Host CLI and `libpsbc.orbis.a` for the console; author reports one GFX7 triangle on FW 9.00 |
+| `glslang` | GLSL ES 1.00 → SPIR-V front end | BSD-3-Clause core | Portable C++; static link; no `dlopen` needed. Untested on Orbis |
+| `vulkan-ps4` | Vulkan 1.0 ICD over opengnm | MIT | Not usable directly: Kodi has no Vulkan renderer |
+| `PS4GL_GNM` | Small GLES-style driver over GNM | MIT | 7 commits, PS4 Pro demo only. Reference, not a dependency |
+
+## 3.5 Cross-compiling strategy
 
 Two options:
 
@@ -70,6 +83,9 @@ start, and Kodi honours `DEPENDS_DIR` and `CMAKE_PREFIX_PATH`.
 
 Recommendation: start with option B to reduce risk, and move to A only if the port becomes
 a candidate for upstream. Record that decision in the roadmap milestone PR.
+
+The same option applies to the graphics-path libraries: `glslang` and `libpsbc` are built
+once into the sysroot and linked statically into `eboot.bin`.
 
 Libraries that must be built for the target before Kodi can configure:
 

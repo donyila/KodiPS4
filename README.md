@@ -2,7 +2,9 @@
 
 Native port of Kodi Media Center to Sony PlayStation 4 (Orbis OS), packaged as an installable PKG.
 
-**Status: Phase 0 (research and planning). No application code exists yet and no Kodi code has been modified.**
+**Status: Phase 0 (research and planning) is complete and was reviewed. Phase 1 specifications are written. No application code exists yet and no Kodi code has been modified.**
+
+Licensed under GPL-2.0-or-later. See [LICENSE.md](LICENSE.md) and [LICENSE](LICENSE).
 
 ## Target environment
 
@@ -40,6 +42,9 @@ A standalone native Kodi application, installed from a PKG, that supports:
 | [docs/07-feasibility-report.md](docs/07-feasibility-report.md) | Technical feasibility verdict, risks, effort |
 | [docs/08-roadmap.md](docs/08-roadmap.md) | Phased plan with exit criteria |
 | [docs/09-open-questions.md](docs/09-open-questions.md) | Facts that only hardware testing can settle |
+| [docs/10-shader-feasibility.md](docs/10-shader-feasibility.md) | GLSL to PS4 shader binaries: what can be reused, the exact path, what is unproven |
+| [docs/11-phase1-test-specs.md](docs/11-phase1-test-specs.md) | Specifications for the five Phase 1 hardware tests |
+| [docs/12-phase0-review.md](docs/12-phase0-review.md) | Review of Phase 0: corrections, downgraded claims, open items |
 
 ## Project rules
 
@@ -53,11 +58,24 @@ A standalone native Kodi application, installed from a PKG, that supports:
 
 ## Current phase result
 
-Phase 0 is complete. The result is the feasibility report in
-[docs/07-feasibility-report.md](docs/07-feasibility-report.md) and the roadmap in
-[docs/08-roadmap.md](docs/08-roadmap.md).
+Phase 0 is complete and reviewed. The result is the feasibility report in
+[docs/07-feasibility-report.md](docs/07-feasibility-report.md), the roadmap in
+[docs/08-roadmap.md](docs/08-roadmap.md), and the review in
+[docs/12-phase0-review.md](docs/12-phase0-review.md).
 
-**Short verdict:** the port is technically possible, but high risk. The likely blockers are
-runtime GLSL compilation, the app memory category that Piglet requires, missing `dlopen`
-for binary addons, and undocumented hardware video decode. Phase 4 (graphics) is the
+**Short verdict:** the port is technically possible, but high risk. Phase 4 (graphics) is the
 go/no-go gate.
+
+What the review changed:
+
+- The shader problem is smaller than Phase 0 said. Kodi's shaders are 37 GLSL ES 1.00 **files**
+  with a `#define` prefix, so they can be compiled ahead of time, and `glslang` + `opengnm-psbc`
+  give a working compiler path. See [docs/10](docs/10-shader-feasibility.md).
+- The GL subset that Kodi needs (buffers, FBOs, state, `glReadPixels`) is now the larger
+  unknown, not the shader compiler.
+- Every GNM result reported by other projects is on firmware 9.00 or on a PS4 Pro. None is on
+  6.72. Phase 1 test `t_gnm` checks this first.
+- The license is now consistent: GPL-2.0-or-later, stated in `LICENSE.md`, with the license text
+  unchanged in `LICENSE`.
+
+Everything hardware-related is still unverified. Nothing has been built or run on a console.

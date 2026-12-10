@@ -13,20 +13,20 @@ Exit criterion: feasibility report and roadmap reviewed. **Met.**
 
 Goal: prove the toolchain and the console do what we need, with no Kodi code.
 
-Work:
+Work, in the order given by [11-phase1-test-specs.md](11-phase1-test-specs.md):
 
-1. Install the OpenOrbis release toolchain on Debian 13.8 under WSL2. Record the exact
-   version.
-2. Build the `hello_world` sample, wrap it in a PKG, install it on the 6.72 console, run
-   it.
-3. Write four small test programs and run each on the console:
-   - `t_usb`: list `/mnt/usb0`, read a file, report `errno`
-   - `t_audio`: open `libSceAudioOut` at 48 kHz and play 2 s of a sine
-   - `t_net`: connect to an HTTP server, fetch 1 MB, report throughput
-   - `t_gnm`: clear the screen to a colour through GNM and flip at 60 Hz
-4. Record memory available in `gd` and `gde` as measured on this console.
+1. `t_pkg` — install the OpenOrbis release toolchain on Debian 13.8 under WSL2, record the
+   exact version, build and package `hello_world`, install the PKG on 6.72, run it, and log
+   the memory category and the free memory numbers.
+2. `t_usb` — list `/mnt/usb0…7`, open and read a file, report `errno`.
+3. `t_audio` — open `libSceAudioOut` at 48 kHz and play a 2 s sine; compare grain sizes.
+4. `t_net` — connect to an HTTP server, fetch 1 MB, report throughput; check DNS.
+5. `t_gnm` — clear the screen through GNM and flip at 60 Hz; then draw one triangle with a
+   shader compiled by `opengnm-psbc -4`.
 
-Exit criterion: all four tests log a pass on klog, and the numbers are written into
+Each test is one PKG with the same skeleton, so a failure in one does not block the others.
+
+Exit criterion: all five tests log a pass on klog, and the numbers are written into
 `docs/port-notes.md`.
 
 ## Phase 2 — Dependency cross-compilation (6–10 weeks)
@@ -68,14 +68,18 @@ Goal: Kodi's GUI at 1920x1080 at a stable frame rate.
 
 Work:
 
-1. `CRenderSystemGNM` against `libSceVideoOut` + GNM: texture upload, draw, present, clip,
-   screenshots.
-2. The shader path. Two candidates, decided by a one-week spike on Kodi's real shaders:
-   - **A:** offline GLSL→GCN compile, shader binaries packed into the app, `CShader`
-     patched to load them by hash.
-   - **B:** a hand-written fixed shader set covering the GUI and video renderer cases, with
-     `CShader` replaced for `TARGET_PS4`.
-3. `CRendererGNM` for video: NV12/I420 → RGB with SSE2, drawn as a textured quad.
+1. Week 1 spike: compile all 37 files in `system/shaders/GLES/2.0/` through `glslang`
+   (ESSL 100) and `opengnm-psbc -4` on the host, load them on the console, and draw with
+   one. If this fails, stop and write the result.
+2. `CRenderSystemGNM` against `libSceVideoOut` + GNM, with the GL subset that Kodi's GUIL
+   and video renderers call: buffers, textures, FBOs, blend/scissor state, uniforms,
+   `glReadPixels`.
+3. The shader path, decided by the spike:
+   - **A:** build-time cache. Compile the enumerated source + define sets, ship the binaries
+     and a source-hash index, look up at runtime.
+   - **B:** runtime compile with `glslang` + `libpsbc` linked in, cached under `/data`.
+   - **C:** fixed shader set with a `TARGET_PS4` replacement, only if A and B fail.
+4. `CRendererGNM` for video: NV12/I420 → RGB in a shader, drawn as a textured quad.
 
 Exit criterion: the Estuary home screen renders correctly, fonts and images are correct,
 and the frame rate holds 60 fps on static screens. **If this fails, the project stops and

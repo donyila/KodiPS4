@@ -6,7 +6,8 @@ Source: <https://github.com/xbmc/xbmc> (checked December 2026).
 
 - C++ (C++17 or later) with C and assembly parts. Core is roughly 3 million lines.
 - Addons are Python 3 and C++ binary addons (shared objects).
-- License: GPL-2.0-or-later. See [06-licensing.md](06-licensing.md).
+- License: GPL-2.0-or-later (`LICENSE.md` and `LICENSES/GPL-2.0-or-later` upstream).
+  See [06-licensing.md](06-licensing.md).
 
 ## 1.2 Build system
 
@@ -89,8 +90,10 @@ POSIX platforms (`File.cpp`, `Directory.cpp`, `stat`, `readdir`). Network VFS cl
 - `tools/depends` is the correct place to cross-compile the 25 required libraries, but
   it has no `ps4` target. It must gain one, or we use a separate CMake toolchain file and
   build the libraries ourselves.
-- Kodi's renderers are GLSL programs compiled at runtime. This is the single largest
-  technical risk on PS4. See [04-graphics-audio-video.md](04-graphics-audio-video.md).
+- Kodi's renderers use GLSL ES 1.00 **files** (`system/shaders/GLES/2.0/`, 37 files) plus a
+  `#define` prefix that `CShader::LoadSource()` inserts after the `#version` line, and compile
+  them at runtime with `glCompileShader`. This is the single largest technical risk on PS4.
+  See [04](04-graphics-audio-video.md) and [10](10-shader-feasibility.md).
 - Binary addons use `dlopen`. Orbis OS has no `dlopen` for arbitrary shared objects. See
   [02-orbis-platform.md](02-orbis-platform.md).
 - Python addons need `CPython` built for Orbis with no dynamic extension modules.

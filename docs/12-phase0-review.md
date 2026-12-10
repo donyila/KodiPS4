@@ -226,6 +226,24 @@ the last `results.txt`. The test downloads Kodi's shaders at run time; no Kodi f
 in. It is listed as test `t_shader_host` in [11](11-phase1-test-specs.md) §11.5 and does not
 block the USB, audio or network tests.
 
+## 12.8 Second follow-up (2026-12-10): the host test itself is corrected
+
+The `t_shader_host` test was fixed in five places. The shader verdict does not change; the test
+can now only report what it actually ran.
+
+| # | Problem | Correction |
+|---|---|---|
+| E10 | The runner returned `0` while the PSBC back end was skipped, and its exit code also hid unexpected composed-shader failures | Exit codes: `0` PASS, `1` FAIL, `3` BLOCKED. Separate counters for transform, front end, composed shaders, flavour probes and back end. The result line prints `RESULT: PASS/FAIL/BLOCKED` and a status line per stage. A supplied `PSBC` that fails or is missing now gives exit 1 |
+| E11 | The test downloaded from the moving `master` branch | The ref is resolved to a 40-character commit SHA, written to `results.txt`, and used for every download. `KODI_REF=<sha> ./run.sh` repeats a run |
+| E12 | The `t_gnm` spec built its triangle with `-V` (Vulkan) only, and the host test had no `-G` control | Ten flavour probes, with the expected result per flavour: attributes-only files pass in both, `gl_VertexIndex` passes only with `-V`, plain uniforms pass only with `-G`. A Vulkan-only triangle is now explicitly not treated as Kodi evidence |
+| E13 | The transform rewrote text inside comments and preprocessor lines, because it ran plain regexes over the whole file | The transform masks comments and directive lines (including `\` continuations) and rewrites code only. 13 unit tests in `test_transform.py` cover attributes, varyings, the fragment output, precision inside `#ifdef`, `texture2D`/`texture2DProj`/`textureCube`, comments, directives and identifiers |
+| E14 | A `__pycache__/*.pyc` file was committed | Removed from version control; `__pycache__/` and `*.pyc` added to `.gitignore` |
+
+Last run (2026-12-10, glslang 11:16.7.0, Kodi commit `9c3d30538c7d4585b8431cad0df0fac1f457a17a`):
+front end PASS, composed shader PASS, flavour probes PASS, back end **SKIPPED** because
+`opengnm-psbc` does not build at `28697f0`. Final status **BLOCKED**, exit code 3. A control run
+with a stub `PSBC` gave `RESULT: FAIL`, exit code 1, and `psbc_fail=38`.
+
 ## Sources
 
 - <https://github.com/KhronosGroup/glslang/releases/tag/16.7.0>

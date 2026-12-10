@@ -450,7 +450,7 @@ must not delay them.
 
 | Item | Exact version used on 2026-12-10 |
 |---|---|
-| Kodi shader source | `xbmc/xbmc` master, `system/shaders/GLES/2.0/` (37 files) |
+| Kodi shader source | `xbmc/xbmc`, `system/shaders/GLES/2.0/` (37 files), pinned to commit `9c3d30538c7d4585b8431cad0df0fac1f457a17a` |
 | glslang | official release 16.7.0, `glslangValidator` 11:16.7.0 |
 | `opengnm-psbc` | commit `28697f0` |
 | Python | 3.x for the transform and the composition script |
@@ -460,10 +460,13 @@ must not delay them.
 
 ```
 tests/shader-host/
-  transform.py      # ES 1.00 -> ES 3.10, per stage
+  transform.py      # ES 1.00 -> ES 3.10, per stage; comments and directives untouched
+  test_transform.py # 13 unit tests for the transform (no network, no console)
   compose.py        # reproduces Kodi's InsertSource order for the video shader
-  run.sh            # downloads the shaders, runs the matrix, writes results.txt
-  results.txt       # the record of the last run
+  spirv-flavour/    # 5 small shaders used only to compare -V and -G
+  runner.py         # the test itself: download, transform, compile, optional back end
+  run.sh            # wrapper; exit codes below
+  results.txt       # the record of the last run, including the Kodi commit
   README.md         # how to run it and what each result means
 ```
 
@@ -473,7 +476,7 @@ No Kodi shader file is copied into this repository. `run.sh` downloads them.
 
 ```sh
 cd tests/shader-host
-./run.sh                 # writes results.txt and a summary table
+./run.sh                 # transform tests, then the corpus; writes results.txt
 
 # single file, for debugging
 python3 transform.py in.vert vert > out.vert
@@ -482,27 +485,62 @@ python3 transform.py in.vert vert > out.vert
 
 The full matrix also composes the video shader and repeats it with the Kodi define prefixes
 (`XBMC_YV12`, `XBMC_NV12`, `KODI_LIMITED_RANGE`, `XBMC_DITHER`, `KODI_TONE_MAPPING_HABLE`,
-`KODI_TRANSFER_PQ`).
+`KODI_TRANSFER_PQ`), and compiles the `spirv-flavour/` probes with both `-V` and `-G`.
+
+### Pinned source
+
+`KODI_REF` may be a branch, a tag or a SHA. The runner resolves it to a full commit SHA with
+the GitHub API, writes the SHA and its date into `results.txt`, and downloads every file from
+that SHA. To repeat an old run: `KODI_REF=<sha from results.txt> ./run.sh`.
+
+### Exit status
+
+| Code | Meaning |
+|---|---|
+| 0 | PASS — front end, composed shader, flavour probes and back end all ran and passed |
+| 1 | FAIL — an unexpected compile failure, a missing or failing `PSBC`, or a wrong flavour result |
+| 2 | `glslangValidator` not found |
+| 3 | BLOCKED — everything ran except the PSBC back end, which was skipped or absent |
+
+A run with no `PSBC` can never return 0: the complete pipeline is not proven, so it returns 3.
+When `PSBC` is set, every module it rejects makes the run FAIL (code 1), and the summary prints
+a per-flavour count, for example `psbc flavour -G ok=0 fail=35`, so a flavour that the back end
+does not accept is visible.
 
 ### Expected output
 
 ```
-stage  f  SUCCESS  gles_shader.vert                 spv=6328
-stage  f  SUCCESS  gles_shader_default.frag         spv=620
-stage  -  INCLUDE  gles_tonemap.frag                (spliced into the video shader)
-stage  f  FAIL     gles_shader_rgba_oes.frag        samplerExternalOES (Android only)
+kodi commit: 9c3d30538c7d4585b8431cad0df0fac1f457a17a
+A. OpenGL-flavour SPIR-V (-G) on the Kodi corpus
+vert     gles_shader.vert                         SPV_OK    6328 B
+frag     gles_shader_default.frag                 SPV_OK     620 B
+-        gles_tonemap.frag                        INCLUDE (spliced into another shader)
+frag     gles_shader_rgba_oes.frag                SPV_KNOWN_FAIL samplerExternalOES (Android external texture)
+
+C. SPIR-V flavour probes
+quad.vert      vert   -V   SPV_OK    820 B
+uniform.vert   vert   -V   SPV_REJECTED as expected
+uniform.vert   vert   -G   SPV_OK   1204 B
 ...
-summary: converted=37 spv_ok=30 spv_fail=2 include_only=5 psbc_ok=0 psbc_blocked=30
+summary: files=37 convert_ok=32 convert_fail=0 spv_ok=30 spv_fail=0 known_fail=2 include_only=5
+summary: composed_ok=5 composed_fail=0 (of 5 define sets)
+summary: flavour_ok=10 flavour_fail=0
+summary: psbc_ok=0 psbc_fail=0 psbc_skipped=38
+RESULT: BLOCKED (exit 3)
 ```
 
 ### Test procedure
 
-1. Download the 37 files from Kodi master at a recorded commit.
-2. For each file: transform, compile with `-G`, record exit code, SPIR-V size and any error.
-3. Compose `gles_yuv2rgb_basic.frag` + tonemap + dither uniforms + dither body, then compile
-   with each define set.
-4. Build `opengnm-psbc` (host) and run every `.spv` through it with `-4`.
-5. Write `results.txt` with versions, commands and output.
+1. Run `test_transform.py`; stop if it fails.
+2. Resolve `KODI_REF` to a commit SHA and download the 37 files from that SHA.
+3. For each file: transform, compile with `-G`, record exit code, SPIR-V size and any error.
+4. Compose `gles_yuv2rgb_basic.frag` + tonemap + dither uniforms + dither body, then compile
+   with each define set. Any failure here is a test failure.
+5. Compile the `spirv-flavour/` probes with `-V` and with `-G` and compare each result with
+   the expected one.
+6. If `PSBC` is set, run every `.spv` through it with `-4` and count the results per flavour.
+7. Write `results.txt` with the commit SHA, versions, commands and output, then exit with the
+   code from the table above.
 
 ### Diagnostics and what each failure means
 
@@ -519,14 +557,17 @@ summary: converted=37 spv_ok=30 spv_fail=2 include_only=5 psbc_ok=0 psbc_blocked
 
 | # | Check | Pass |
 |---|---|---|
-| 1 | Transform runs on all 37 files | 37/37 processed |
-| 2 | SPIR-V for every complete shader except the 2 Android-only ones | 30/30 |
-| 3 | Composed video shader with 5 define sets | 5/5 |
-| 4 | Every SPIR-V has magic `0x07230203` | 100 % |
-| 5 | `psbc` builds | `libpsbc.a` and the CLI exist |
-| 6 | `psbc -4` accepts the corpus | 30/30, or a written reason per file |
+| 1 | Transform unit tests | 13/13 |
+| 2 | Transform runs on all 37 files | 37/37 processed, 0 convert failures |
+| 3 | SPIR-V for every complete shader except the 2 Android-only ones | 30/30 |
+| 4 | Composed video shader with 5 define sets | 5/5 |
+| 5 | Flavour probes match the expected result | 10/10 |
+| 6 | `psbc` builds | `libpsbc.a` and the CLI exist |
+| 7 | `psbc -4` accepts the corpus | 30/30, or a written reason per file |
+| 8 | `psbc` accepts the **OpenGL** flavour | at least the `-G` modules, counted per flavour |
 
-Checks 1–4 pass today. Checks 5–6 fail today, and that is the recorded state.
+Checks 1–5 pass today. Checks 6–8 fail today, and that is the recorded state: the run ends
+`RESULT: BLOCKED (exit 3)`.
 
 ### Time box
 
@@ -563,11 +604,12 @@ The test has two stages, deliberately separate:
 t_gnm/
   Makefile
   main.cpp
-  shaders/tri.vert            # #version 450, gl_VertexIndex style full-screen triangle
+  shaders/tri.vert            # #version 450, attribute triangle (valid in both flavours)
   shaders/tri.frag            # fixed colour
-  shaders/tri.vert.spv        # generated by glslangValidator
-  shaders/tri.vert.sb         # generated by opengnm-psbc -4
-  shaders/tri.frag.sb
+  shaders/tri.vert.vk.spv     # generated by glslangValidator -V
+  shaders/tri.vert.gl.spv     # generated by glslangValidator -G
+  shaders/tri.vert.vk.sb      # generated by opengnm-psbc -4
+  shaders/tri.frag.vk.sb
   shaders/sb2c.py             # turns .sb into a C array so eboot.bin is self-contained
   gen/shaders.h               # generated
 ```
@@ -575,17 +617,37 @@ t_gnm/
 The shaders are written for this test, not taken from Kodi. They are 20 lines each. The point
 is to prove the toolchain and the driver, not to prove Kodi's shaders (that is Phase 4).
 
+**Both SPIR-V flavours must be tried.** `-V` (Vulkan) accepts this triangle because it has no
+plain uniforms. Kodi's shaders do have plain uniforms, and only `-G` (OpenGL) accepts those, so
+the triangle is built twice:
+
+```sh
+glslangValidator -V -S vert shaders/tri.vert -o shaders/tri.vert.vk.spv   # smallest input
+opengnm-psbc -s vertex -f shaders/tri.vert.vk.spv -o shaders/tri.vert.vk.sb -4
+
+glslangValidator -G -S vert shaders/tri.vert -o shaders/tri.vert.gl.spv   # Kodi-like flavour
+opengnm-psbc -s vertex -f shaders/tri.vert.gl.spv -o shaders/tri.vert.gl.sb -4
+```
+
+Record which of the two `psbc` accepts. A successful `-V` triangle is **not** evidence that
+Kodi's shaders will compile: the host test in `11.5` shows `-V` rejects a plain uniform with
+`non-opaque uniforms outside a block` while `-G` accepts it.
+
 ### Build commands
 
 ```sh
 export OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
 
-# 1. shaders (host)
-glslangValidator -V -S vert shaders/tri.vert -o shaders/tri.vert.spv
-glslangValidator -V -S frag shaders/tri.frag -o shaders/tri.frag.spv
-opengnm-psbc -s vertex   -f shaders/tri.vert.spv -o shaders/tri.vert.sb -4
-opengnm-psbc -s fragment -f shaders/tri.frag.spv -o shaders/tri.frag.sb -4
-python3 shaders/sb2c.py shaders/tri.vert.sb shaders/tri.frag.sb > gen/shaders.h
+# 1. shaders (host), both flavours
+glslangValidator -V -S vert shaders/tri.vert -o shaders/tri.vert.vk.spv
+glslangValidator -V -S frag shaders/tri.frag -o shaders/tri.frag.vk.spv
+glslangValidator -G -S vert shaders/tri.vert -o shaders/tri.vert.gl.spv
+glslangValidator -G -S frag shaders/tri.frag -o shaders/tri.frag.gl.spv
+opengnm-psbc -s vertex   -f shaders/tri.vert.vk.spv -o shaders/tri.vert.vk.sb -4
+opengnm-psbc -s fragment -f shaders/tri.frag.vk.spv -o shaders/tri.frag.vk.sb -4
+opengnm-psbc -s vertex   -f shaders/tri.vert.gl.spv -o shaders/tri.vert.gl.sb -4
+opengnm-psbc -s fragment -f shaders/tri.frag.gl.spv -o shaders/tri.frag.gl.sb -4
+python3 shaders/sb2c.py shaders/tri.vert.vk.sb shaders/tri.frag.vk.sb > gen/shaders.h
 
 # 2. app
 cd tests/t_gnm && make

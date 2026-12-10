@@ -98,6 +98,21 @@ Two transform traps found by testing and fixed in the script:
 
 ### The `-V` versus `-G` problem — tested
 
+The host test now has a separate probe group for this question. Each file is compiled with both
+flavours and the expected exit code is part of the check:
+
+| Probe file | `-V` (Vulkan) | `-G` (OpenGL) | Why |
+|---|---|---|---|
+| `quad.vert` (attributes only) | pass, 820 B | pass, 952 B | Valid in both flavours |
+| `tri.vert` (`gl_VertexIndex`) | pass, 1136 B | **fail**: `'gl_VertexIndex' : undeclared identifier` | `gl_VertexIndex` is Vulkan-only |
+| `tri.frag` (fixed colour) | pass, 380 B | pass, 380 B | No uniforms |
+| `uniform.vert` (`mat4`, `float`) | **fail**: `non-opaque uniforms outside a block` | pass, 1204 B | Plain uniforms are legal only in the OpenGL flavour |
+| `uniform.frag` (`sampler2D`, `vec4`) | **fail**: same error | pass, 688 B | Same rule |
+
+So a Vulkan-flavour triangle test says **nothing** about Kodi's shaders: it compiles because it
+has no plain uniforms. A Vulkan triangle is still a valid test of the PS4 back end (it is the
+smallest input), but it must not be read as "Kodi shaders will compile".
+
 Kodi uses plain uniforms (`uniform sampler2D m_samp0;`, `uniform mat4 m_matrix;`). Vulkan
 flavour SPIR-V does not allow that:
 
@@ -126,7 +141,7 @@ Tooling, exact versions:
 
 | Item | Value |
 |---|---|
-| Kodi shader source | `xbmc/xbmc` master, `system/shaders/GLES/2.0/`, 37 files, fetched 2026-12-10 |
+| Kodi shader source | `xbmc/xbmc`, `system/shaders/GLES/2.0/`, 37 files, pinned to commit **`9c3d30538c7d4585b8431cad0df0fac1f457a17a`** (committed 2026-12-10T14:34:43Z) |
 | glslang | 16.7.0 official Linux release, `glslangValidator` 11:16.7.0, SPIR-V 1.6 generator |
 | Command | `glslangValidator -G -S <stage> --auto-map-locations <file> -o <out>.spv` |
 | Host | Linux x86_64 cloud sandbox, no console involved |
@@ -163,6 +178,13 @@ was reproduced on the transformed sources, then compiled with real define prefix
 | `-DXBMC_NV12 -DXBMC_DITHER -DKODI_TRANSFER_PQ` | pass | 3784 B |
 
 All 31 produced modules start with the SPIR-V magic `0x07230203`, version 1.0.
+
+### Reproducing a previous run
+
+The runner resolves `KODI_REF` (a branch, a tag or a SHA) to a full 40-character commit SHA
+with the GitHub API, records the SHA in `results.txt`, and downloads every shader from that
+SHA. A run is reproduced with `KODI_REF=<recorded SHA> ./run.sh`. The dates and sizes in this
+section are from the run at `9c3d30538c7d…`.
 
 ### Uniform and varying names survive
 
@@ -273,6 +295,16 @@ The README says `make` builds the CLI and `libpsbc.a`. At commit
 | after that | fails: `pthread_barrier_t` unknown — `_XOPEN_SOURCE=500` hides it; needs `_GNU_SOURCE` |
 | after that | fails: `util/shader_stats.h` and `vk_struct_type_cast.h` missing; only `shader_stats.rnc`/`.xml` are vendored |
 
+A second attempt on 2026-12-10, starting from the existing clone (with the hand-written
+`config.mak`) and a single job, stops at the first file it compiles:
+
+```
+libpsbc/psbc_compile.c:23:10: fatal error: util/shader_stats.h: No such file or directory
+make: *** [Makefile:288: libpsbc/psbc_compile.o] Error 1
+```
+
+Other objects fail on `glsl_type_builtin_error` (undeclared) and on missing headers.
+
 Result: **2 of 477 objects built, no `libpsbc.a`, no `opengnm-psbc` binary.** The vendored Mesa
 tree is incomplete for a host build. The PS4 path (`make -f Makefile.orbis`) was not tried; it
 needs the OpenOrbis toolchain, which this review is not allowed to install.
@@ -286,7 +318,7 @@ SPIR-V.
 
 | # | Unknown | How it gets settled |
 |---|---|---|
-| 1 | Whether `psbc` accepts **OpenGL-flavour** SPIR-V | Host test as soon as the tool builds |
+| 1 | Whether `psbc` accepts **OpenGL-flavour** SPIR-V | Host test as soon as the tool builds; the runner now reports per-flavour counts |
 | 2 | Whether the PS4 firmware accepts `psbc` output on **6.72** | `t_gnm` on the console |
 | 3 | ACO output quality for all 30 real shaders on GFX7 | Host compile of the whole corpus, then visual check on console |
 | 4 | The real runtime variant count and the define set | Step 0 instrumented Kodi build |
@@ -301,6 +333,7 @@ SPIR-V.
 |---|---|---|---|
 | Can Kodi's GLSL be turned into SPIR-V? | Assumed yes with one command | **Yes, with a transform** — 30/32 complete files, 5/5 composed variants **[tested]** | 10.4 |
 | Can SPIR-V become a PS4 shader binary? | Assumed yes | **Unproven** — the compiler does not build at its current commit **[tested]** | 10.6 |
+| Does `psbc` accept the OpenGL flavour that Kodi's uniforms need? | Not asked | **Unproven** — no binary to test with; the test records the per-flavour result when one exists | 10.3, 10.6 |
 | Is the shader path as a whole proven? | Rated "medium risk" | **Still unproven.** The front half is now measured; the back half is blocked | — |
 
 The graphics work is therefore **not** de-risked yet. The earlier statement that "the shader

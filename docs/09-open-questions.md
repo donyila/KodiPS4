@@ -1,0 +1,28 @@
+# 9. Open questions
+
+Facts that only testing on the target console can settle. Each one has an owner phase.
+
+| # | Question | Phase | Why it matters |
+|---|---|---|---|
+| 1 | Does a homebrew app on 6.72 read `/mnt/usb0` without extra permissions? | 1 | Local storage is a core requirement |
+| 2 | How much memory does a `gd` app get on the Slim, and how much in `gde`? | 1 | Decides whether Piglet is even an option |
+| 3 | Does `libSceAudioOut` accept grains other than the default sizes without crackle? | 1 | Audio latency design |
+| 4 | Can a Kodi-sized binary (tens of MB of code) be linked and loaded? | 3 | Orbis has a size limit per segment; the limit is not documented publicly |
+| 5 | Do Kodi's GLSL sources compile through an offline GLSL→GCN path without semantic loss? | 4 | The central risk |
+| 6 | Does Piglet accept Kodi's framebuffer-object usage if we went that route? | 4 | Backup path |
+| 7 | Does `libSceVideodec2` on 6.72 / Slim accept HEVC at all? | 8 | Hardware decode value |
+| 8 | What is the real throughput of software decode on this Slim for 1080p H.264? | 6 | Feature promise |
+| 9 | Does the system resolver resolve local hostnames and IPv6? | 7 | SMB/NFS discovery |
+| 10 | Does musl's iconv handle Windows-1256 (Persian legacy encoding)? | 2 | Subtitle coverage |
+| 11 | What is the maximum executable size the package loader accepts? | 3 | If it is small, the app needs a PRX split |
+| 12 | Does the thread stack default (64 KiB) break Kodi's worker threads? | 3 | Stability |
+| 13 | Does SQLite WAL mode work on the `/data` filesystem? | 5 | Library database integrity |
+| 14 | Does GoldHEN on 6.72 keep klog readable after a crash? | 1 | The only debugging channel |
+
+## How to close a question
+
+1. Write the test as a small program or a log line, run it on the console.
+2. Record the exact result, with the console, firmware, toolchain version and date.
+3. Move the answer into the relevant document and remove the row here.
+
+Results go in `docs/port-notes.md`, which is created in Phase 1.

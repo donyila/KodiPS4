@@ -22,6 +22,8 @@ from pathlib import Path
 PKG_MAGIC = 0x7F434E54
 SFO_MAGIC = 0x46535000
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# create-fself writes a SELF image; the first four bytes are this magic.
+SELF_MAGIC = b"\x4f\x15\x3d\x1d"
 
 # CONTENT_ID layout checked by the console, character by character:
 #   [A-Z]{2} [0-9]{4} '-' [A-Z]{4} [0-9]{5} '_' [0-9]{2} '-' [A-Z0-9]{16}
@@ -163,11 +165,24 @@ def main():
             fail("eboot.bin is missing from the PKG")
         print("Contains:   eboot.bin           %d bytes" % eboot.stat().st_size)
         print("eboot SHA-256: %s" % hashlib.sha256(eboot.read_bytes()).hexdigest())
+        if eboot.read_bytes()[:4] != SELF_MAGIC:
+            fail("eboot.bin is not a SELF image, create-fself did not produce it")
 
         keystone = tree / "uroot" / "sce_sys" / "keystone"
         if not keystone.exists():
             fail("sce_sys/keystone is missing from the PKG")
         print("Contains:   sce_sys/keystone    %d bytes" % keystone.stat().st_size)
+
+        # 1b. These three files must be inside the package. Without them the
+        #     console installs the PKG and then refuses to start the app with
+        #     "The data is corrupted" (see app/README.md).
+        for rel in ("sce_module/libc.prx", "sce_module/libSceFios2.prx",
+                    "sce_sys/about/right.sprx"):
+            module = tree / "uroot" / rel
+            if not module.exists() or module.stat().st_size == 0:
+                fail("%s is missing from the PKG: the console wants it at launch "
+                     "and reports 'The data is corrupted' without it" % rel)
+            print("Contains:   %-20s %d bytes" % (rel, module.stat().st_size))
 
         # 2. param.sfo and icon0.png live in the PKG entry table, not in the
         #    PFS tree, so read the entries themselves.

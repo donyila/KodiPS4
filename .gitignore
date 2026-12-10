@@ -42,6 +42,7 @@ __pycache__/
 # Downloadable build artifacts
 artifacts/*
 
-# The verified native test PKG is tracked so it can be downloaded from GitHub.
-# This must stay last: a later rule would override it.
+# The verified PKGs are tracked so they can be downloaded from GitHub.
+# These must stay last: a later rule would override them.
 !artifacts/IV0000-KODI00001_00-KODIPS4NATIVE000.pkg
+!artifacts/IV0000-KODI00002_00-KODIDIAG00000001.pkg

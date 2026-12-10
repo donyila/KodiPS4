@@ -5,8 +5,9 @@
 # fake PKG with the OpenOrbis tools. Nothing here needs GNM, PSBC or a GPU.
 #
 # Usage:
-#   make                     # ELF + eboot.bin + PKG
-#   make verify              # check the ELF segments and the PKG
+#   make                     # main app: ELF + eboot.bin + PKG
+#   make diag                # Stage B diagnostic app: ELF + eboot.bin + PKG
+#   make verify              # check both PKGs (ELF segments, tree, metadata)
 #   make clean
 #
 # Required environment:
@@ -25,8 +26,16 @@ VERSION      := 01.00
 TITLE_ID     := KODI00001
 CONTENT_ID   := IV0000-KODI00001_00-KODIPS4NATIVE000
 
+# Stage B diagnostic: a separate application with its own TITLE_ID, so it can
+# be installed next to the main application.
+DIAG_TITLE      := KodiPS4 Stage B Test
+DIAG_TITLE_ID   := KODI00002
+DIAG_CONTENT_ID := IV0000-KODI00002_00-KODIDIAG00000001
+
 PROJECT      := kodi-ps4-native
+DIAG_PROJECT := kodi-ps4-stage-b
 BUILD        := build
+DIAG_BUILD   := $(BUILD)/stage-b
 OBJ          := $(BUILD)/main.o
 ELF          := $(BUILD)/$(PROJECT).elf
 OELF         := $(BUILD)/$(PROJECT).oelf
@@ -36,41 +45,85 @@ ICON         := $(BUILD)/sce_sys/icon0.png
 GP4          := $(BUILD)/pkg.gp4
 PKG          := $(BUILD)/$(CONTENT_ID).pkg
 
+DIAG_OBJ     := $(DIAG_BUILD)/stage_b.o
+DIAG_ELF     := $(DIAG_BUILD)/$(DIAG_PROJECT).elf
+DIAG_OELF    := $(DIAG_BUILD)/$(DIAG_PROJECT).oelf
+DIAG_EBOOT   := $(DIAG_BUILD)/eboot.bin
+DIAG_SFO     := $(DIAG_BUILD)/sce_sys/param.sfo
+DIAG_ICON    := $(DIAG_BUILD)/sce_sys/icon0.png
+DIAG_GP4     := $(DIAG_BUILD)/pkg.gp4
+DIAG_PKG     := $(DIAG_BUILD)/$(DIAG_CONTENT_ID).pkg
+
 TOOLCHAIN    ?= $(OO_PS4_TOOLCHAIN)
 BIN          := $(TOOLCHAIN)/bin/linux
 CLANG        ?= clang
 LD_LLD       ?= ld.lld
 PYTHON       ?= python3
 
+# The OpenOrbis libc and libSceFios2 modules and the right.sprx file must be
+# inside the PKG. A PKG without them installs but fails at launch with
+# "The data is corrupted". The toolchain ships them with its samples.
+SUPPORT_SRC  := $(TOOLCHAIN)/samples/hello_world
+SUPPORT      := $(BUILD)/sce_module/libc.prx \
+                $(BUILD)/sce_module/libSceFios2.prx \
+                $(BUILD)/sce_sys/about/right.sprx
+DIAG_SUPPORT := $(DIAG_BUILD)/sce_module/libc.prx \
+                $(DIAG_BUILD)/sce_module/libSceFios2.prx \
+                $(DIAG_BUILD)/sce_sys/about/right.sprx
+
 LIBS         := -lc -lkernel -lSceVideoOut -lScePad -lSceUserService -lSceSystemService
+DIAG_LIBS    := -lc -lkernel -lSceVideoOut -lSceSystemService
 
 CFLAGS       := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -O2 \
                 -Wall -Wextra -Wno-unused-parameter \
-                -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include \
-                -DAPP_CONTENT_ID=\"$(CONTENT_ID)\"
+                -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include
 LDFLAGS      := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
-                -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
+                -L$(TOOLCHAIN)/lib $(TOOLCHAIN)/lib/crt1.o
 
 # PkgTool.Core is a .NET binary. It needs ICU or the invariant mode.
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT := 1
 
-.PHONY: all verify clean check-toolchain
+.PHONY: all diag verify clean check-toolchain
 
 all: $(PKG)
+
+diag: $(DIAG_PKG)
 
 check-toolchain:
 	@test -n "$(TOOLCHAIN)" || { echo "OO_PS4_TOOLCHAIN is not set"; exit 1; }
 	@test -f "$(TOOLCHAIN)/link.x" || { echo "no link.x in $(TOOLCHAIN)"; exit 1; }
 	@test -x "$(BIN)/PkgTool.Core" || { echo "no PkgTool.Core in $(BIN)"; exit 1; }
+	@test -f "$(SUPPORT_SRC)/sce_sys/about/right.sprx" || \
+		{ echo "no right.sprx in $(SUPPORT_SRC)"; exit 1; }
+	@test -f "$(SUPPORT_SRC)/sce_module/libc.prx" || \
+		{ echo "no libc.prx in $(SUPPORT_SRC)"; exit 1; }
 
-$(BUILD) $(BUILD)/sce_sys:
+$(BUILD) $(BUILD)/sce_sys $(BUILD)/sce_sys/about $(BUILD)/sce_module \
+$(DIAG_BUILD) $(DIAG_BUILD)/sce_sys $(DIAG_BUILD)/sce_sys/about $(DIAG_BUILD)/sce_module:
 	mkdir -p $@
 
+# Support modules are copied, not generated. They come with the toolchain.
+$(BUILD)/sce_module/%.prx: $(SUPPORT_SRC)/sce_module/%.prx
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(DIAG_BUILD)/sce_module/%.prx: $(SUPPORT_SRC)/sce_module/%.prx
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/sce_sys/about/right.sprx: $(SUPPORT_SRC)/sce_sys/about/right.sprx
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(DIAG_BUILD)/sce_sys/about/right.sprx: $(SUPPORT_SRC)/sce_sys/about/right.sprx
+	@mkdir -p $(dir $@)
+	cp $< $@
+
 $(OBJ): src/main.c src/font8x8.h | $(BUILD)
-	$(CLANG) $(CFLAGS) -o $@ $<
+	$(CLANG) $(CFLAGS) -DAPP_CONTENT_ID=\"$(CONTENT_ID)\" -o $@ $<
 
 $(ELF): $(OBJ) | $(BUILD)
-	$(LD_LLD) $(OBJ) -o $@ $(LDFLAGS)
+	$(LD_LLD) $(OBJ) -o $@ $(LDFLAGS) $(LIBS)
 
 $(EBOOT): $(ELF) | $(BUILD)
 	cd $(BUILD) && $(abspath $(BIN))/create-fself -in=$(PROJECT).elf -out=$(PROJECT).oelf \
@@ -92,16 +145,51 @@ $(SFO): Makefile | $(BUILD)/sce_sys
 	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
 	$(BIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
 
-$(GP4): $(EBOOT) $(SFO) $(ICON) | $(BUILD)
+$(GP4): $(EBOOT) $(SFO) $(ICON) $(SUPPORT) | $(BUILD)
 	cd $(BUILD) && $(abspath $(BIN))/create-gp4 -out pkg.gp4 --content-id=$(CONTENT_ID) \
-		--files "eboot.bin sce_sys/param.sfo sce_sys/icon0.png"
+		--files "eboot.bin sce_module/libc.prx sce_module/libSceFios2.prx sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png"
 
 $(PKG): $(GP4) | $(BUILD)
 	cd $(BUILD) && $(abspath $(BIN))/PkgTool.Core pkg_build pkg.gp4 .
 
-verify: $(PKG)
+$(DIAG_OBJ): src/stage_b.c src/font8x8.h | $(DIAG_BUILD)
+	$(CLANG) $(CFLAGS) -DAPP_CONTENT_ID=\"$(DIAG_CONTENT_ID)\" -o $@ $<
+
+$(DIAG_ELF): $(DIAG_OBJ) | $(DIAG_BUILD)
+	$(LD_LLD) $(DIAG_OBJ) -o $@ $(LDFLAGS) $(DIAG_LIBS)
+
+$(DIAG_EBOOT): $(DIAG_ELF) | $(DIAG_BUILD)
+	cd $(DIAG_BUILD) && $(abspath $(BIN))/create-fself -in=$(DIAG_PROJECT).elf \
+		-out=$(DIAG_PROJECT).oelf --eboot eboot.bin --paid 0x3800000000000011
+
+$(DIAG_ICON): $(ICON) | $(DIAG_BUILD)/sce_sys
+	cp $< $@
+
+$(DIAG_SFO): Makefile | $(DIAG_BUILD)/sce_sys
+	$(BIN)/PkgTool.Core sfo_new $@
+	$(BIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(BIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
+	$(BIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(BIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(DIAG_CONTENT_ID)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(BIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(DIAG_TITLE)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(DIAG_TITLE_ID)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
+
+$(DIAG_GP4): $(DIAG_EBOOT) $(DIAG_SFO) $(DIAG_ICON) $(DIAG_SUPPORT) | $(DIAG_BUILD)
+	cd $(DIAG_BUILD) && $(abspath $(BIN))/create-gp4 -out pkg.gp4 --content-id=$(DIAG_CONTENT_ID) \
+		--files "eboot.bin sce_module/libc.prx sce_module/libSceFios2.prx sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png"
+
+$(DIAG_PKG): $(DIAG_GP4) | $(DIAG_BUILD)
+	cd $(DIAG_BUILD) && $(abspath $(BIN))/PkgTool.Core pkg_build pkg.gp4 .
+
+verify: $(PKG) $(DIAG_PKG)
 	$(BIN)/readoelf $(ELF)
 	$(PYTHON) tools/check_pkg.py $(PKG) $(CONTENT_ID)
+	$(BIN)/readoelf $(DIAG_ELF)
+	$(PYTHON) tools/check_pkg.py $(DIAG_PKG) $(DIAG_CONTENT_ID)
 
 clean:
 	rm -rf $(BUILD)

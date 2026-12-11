@@ -309,10 +309,10 @@ int main(void) {
         ORBIS_KERNEL_WC_GARLIC
     );
     idx = ck_begin("3. GNM clear-utility init");
-    int cir = initclearutility(&garlicmem) ? 1 : 0;
-    ck_end(idx, cir == 1, cir);
+    int cir = initclearutility(&garlicmem);
+    ck_end(idx, cir == 0, cir);
     screen_update();
-    if (cir != 1) { sleep(90); video_shutdown(); return 1; }
+    if (cir != 0) { sleep(90); video_shutdown(); return 1; }
 
     /* 4. GPU memory allocation: render target + cmd buffer + sync label */
     idx = ck_begin("4. GPU memory allocation");
@@ -362,17 +362,17 @@ int main(void) {
     idx = ck_begin("5. Vertex shader loading");
     GnmVsShader *vshader = NULL;
     int vok = loadvshader(&vshader, &garlicmem, "/app0/assets/misc/tri.vert.sb");
-    ck_end(idx, vok, vok ? 0 : -1);
+    ck_end(idx, vok == 0, vok);
     screen_update();
-    if (!vok) { sleep(90); video_shutdown(); return 1; }
+    if (vok != 0) { sleep(90); video_shutdown(); return 1; }
 
     /* 6. Fragment shader loading */
     idx = ck_begin("6. Fragment shader loading");
     GnmPsShader *pshader = NULL;
     int pok = loadpshader(&pshader, &garlicmem, "/app0/assets/misc/tri.frag.sb");
-    ck_end(idx, pok, pok ? 0 : -1);
+    ck_end(idx, pok == 0, pok);
     screen_update();
-    if (!pok) { sleep(90); video_shutdown(); return 1; }
+    if (pok != 0) { sleep(90); video_shutdown(); return 1; }
 
     gnmDrawCmdSetVsShader(&cmdbuf, &vshader->registers, 0);
     gnmDrawCmdSetPsShader(&cmdbuf, &pshader->registers);

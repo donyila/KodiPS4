@@ -93,7 +93,8 @@ GNM_SUPPORT  := $(GNM_BUILD)/sce_module/libc.prx \
                $(GNM_BUILD)/sce_module/libSceFios2.prx \
                $(GNM_BUILD)/sce_sys/about/right.sprx
 GNM_ASSETS   := $(GNM_BUILD)/assets/misc/tri.vert.sb \
-                $(GNM_BUILD)/assets/misc/tri.frag.sb
+                $(GNM_BUILD)/assets/misc/tri.frag.sb \
+                $(GNM_BUILD)/assets/misc/clear.frag.sb
 
 # The official Kodi icon lives at the root of the repository. It is read here
 # and never changed.
@@ -320,7 +321,7 @@ $(GPU_PKG): $(GPU_GP4) | $(GPU_BUILD)
 
 OPENGNM_PATH ?= /tmp/opengnm
 OPENGNM_LIB   := $(OPENGNM_PATH)/libopengnm.a
-GNM_LIBS      := -lc -lkernel -lSceGnmDriver -lSceVideoOut
+GNM_LIBS      := -lc -lkernel -lSceGnmDriver -lSceVideoOut -lScePad -lSceUserService -lSceSystemService
 
 $(OPENGNM_LIB):
 	cp $(OPENGNM_PATH)/config.orbis.mak $(OPENGNM_PATH)/config.mak
@@ -366,7 +367,7 @@ $(GNM_SFO): Makefile | $(GNM_BUILD)/sce_sys
 
 $(GNM_GP4): $(GNM_EBOOT) $(GNM_SFO) $(GNM_ICON) $(GNM_SUPPORT) $(GNM_ASSETS) | $(GNM_BUILD)
 	cd $(GNM_BUILD) && $(abspath $(BIN))/create-gp4 -out pkg.gp4 --content-id=$(GNM_CONTENT_ID) \
-		--files "eboot.bin sce_module/libc.prx sce_module/libSceFios2.prx sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png assets/misc/tri.vert.sb assets/misc/tri.frag.sb"
+		--files "eboot.bin sce_module/libc.prx sce_module/libSceFios2.prx sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png assets/misc/tri.vert.sb assets/misc/tri.frag.sb assets/misc/clear.frag.sb"
 
 $(GNM_PKG): $(GNM_GP4) | $(GNM_BUILD)
 	cd $(GNM_BUILD) && $(abspath $(BIN))/PkgTool.Core pkg_build pkg.gp4 .

@@ -33,7 +33,8 @@
 
 - TITLE_ID: `KODI00004`
 - CONTENT_ID: `IV0000-KODI00004_00-KODIGNMTEST00001`
-- Shaders shipped as `assets/misc/tri.vert.sb` and `assets/misc/tri.frag.sb`, loaded from `/app0/assets/misc/`.
+- Shaders shipped as `assets/misc/tri.vert.sb`, `assets/misc/tri.frag.sb`, and `assets/misc/clear.frag.sb`, loaded from `/app0/assets/misc/`.
+- The clear shader source is `assets/misc/clear.frag.glsl`; it is compiled with `glslangValidator -V clear.frag.glsl -o clear.frag.spv` and converted with `opengnm-psbc -s fragment -f clear.frag.spv -o clear.frag.sb` (248 bytes).
 - Build: `make gnm` (with `OO_PS4_TOOLCHAIN`, clang 18, ld.lld 18, and the SSL compat lib on `LD_LIBRARY_PATH`).
 - Package: `build/gnm/IV0000-KODI00004_00-KODIGNMTEST00001.pkg`.
 

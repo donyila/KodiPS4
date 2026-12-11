@@ -284,7 +284,7 @@ static bool parseshader(
 	return true;
 }
 
-bool loadvshader(
+int loadvshader(
 	GnmVsShader** outvs, MemoryAllocator* garlicmem, const char* vspath
 ) {
 	void* vsdata = NULL;
@@ -294,14 +294,15 @@ bool loadvshader(
 		printf(
 			"loadvshader: failed to load %s with 0x%x\n", vspath, readres
 		);
-		return false;
+		return readres;
 	}
 
 	const GnmShaderCommonData* vscommon = NULL;
 	const uint32_t* vscode = NULL;
 	if (!parseshader(&vscommon, &vscode, vsdata, vssize)) {
 		puts("loavshader: failed to parse shader");
-		return false;
+		free(vsdata);
+		return 1;
 	}
 
 	const uint32_t vscodesize = gnmShaderCommonCodeSize(vscommon);
@@ -311,13 +312,16 @@ bool loadvshader(
 	GnmVsShader* vs = malloc(vsshadersize);
 	if (!vs) {
 		puts("loadvshader: failed to alloc shader memory");
-		return false;
+		free(vsdata);
+		return 2;
 	}
 	void* vsgpucode =
 		memalloc_alloc(garlicmem, vscodesize, GNM_ALIGNMENT_SHADER_BYTES);
 	if (!vsgpucode) {
 		puts("loadvshader: failed to alloc code memory");
-		return false;
+		free(vs);
+		free(vsdata);
+		return 3;
 	}
 
 	memcpy(vs, vsshader, vsshadersize);
@@ -326,16 +330,16 @@ bool loadvshader(
 
 	free(vsdata);
 	*outvs = vs;
-	return true;
+	return 0;
 }
 
-bool loadpshader(
+int loadpshader(
 	GnmPsShader** outps, MemoryAllocator* garlicmem, const char* pspath
 ) {
 	return loadpshaderwithcode(outps, NULL, NULL, garlicmem, pspath);
 }
 
-bool loadpshaderwithcode(
+int loadpshaderwithcode(
 	GnmPsShader** outps, void** outcode, uint32_t* outcodesize,
 	MemoryAllocator* garlicmem, const char* pspath
 ) {
@@ -346,14 +350,15 @@ bool loadpshaderwithcode(
 		printf(
 			"loadpshader: failed to load %s with 0x%x\n", pspath, readres
 		);
-		return false;
+		return readres;
 	}
 
 	const GnmShaderCommonData* pscommon = NULL;
 	const uint32_t* pscode = NULL;
 	if (!parseshader(&pscommon, &pscode, psdata, pssize)) {
 		puts("loadpshader: failed to parse shader");
-		return false;
+		free(psdata);
+		return 1;
 	}
 
 	const uint32_t pscodesize = gnmShaderCommonCodeSize(pscommon);
@@ -363,13 +368,16 @@ bool loadpshaderwithcode(
 	GnmPsShader* ps = malloc(psshadersize);
 	if (!ps) {
 		puts("loadpshader: failed to alloc shader memory");
-		return false;
+		free(psdata);
+		return 2;
 	}
 	void* psgpucode =
 		memalloc_alloc(garlicmem, pscodesize, GNM_ALIGNMENT_SHADER_BYTES);
 	if (!psgpucode) {
 		puts("loadpshader: failed to alloc code memory");
-		return false;
+		free(ps);
+		free(psdata);
+		return 3;
 	}
 
 	memcpy(ps, psshader, psshadersize);
@@ -386,7 +394,7 @@ bool loadpshaderwithcode(
 		*outcodesize = pscodesize;
 	}
 	*outps = ps;
-	return true;
+	return 0;
 }
 
 bool loadgnftexture(
@@ -556,16 +564,17 @@ _Static_assert(sizeof(ClearDescSet) == 0x10, "");
 
 static GnmPsShader* s_psclear = NULL;
 
-bool initclearutility(MemoryAllocator* garlicmem) {
+int initclearutility(MemoryAllocator* garlicmem) {
 	// setup pixel clear shader
-	if (!loadpshader(
-			&s_psclear, garlicmem, "/app0/assets/misc/clear.frag.sb"
-		)) {
-		puts("clear: failed to load clear pixel shader");
-		return false;
+	int rc = loadpshader(
+		&s_psclear, garlicmem, "/app0/assets/misc/clear.frag.sb"
+	);
+	if (rc != 0) {
+		printf("clear: failed to load clear pixel shader with 0x%x\n", (unsigned)rc);
+		return rc;
 	}
 
-	return true;
+	return 0;
 }
 
 void clearcolortarget(

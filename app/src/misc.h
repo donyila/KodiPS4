@@ -23,13 +23,13 @@ void setupviewport(
 	uint32_t bottom, float zscale, float zoffset
 );
 
-bool loadvshader(
+int loadvshader(
 	GnmVsShader** outvs, MemoryAllocator* garlicmem, const char* vspath
 );
-bool loadpshader(
+int loadpshader(
 	GnmPsShader** outps, MemoryAllocator* garlicmem, const char* pspath
 );
-bool loadpshaderwithcode(
+int loadpshaderwithcode(
 	GnmPsShader** outps, void** outcode, uint32_t* outcodesize,
 	MemoryAllocator* garlicmem, const char* pspath
 );
@@ -45,7 +45,7 @@ bool loadlineartexturemem(
 	size_t indatasize
 );
 
-bool initclearutility(MemoryAllocator* garlicmem);
+int initclearutility(MemoryAllocator* garlicmem);
 void clearcolortarget(
 	GnmCommandBuffer* cmd, GnmRenderTarget* rt, const float clearvalue[4]
 );

@@ -144,16 +144,14 @@ Stage C GPU test:
 | TITLE_ID | KODI00003 |
 | CONTENT_ID | IV0000-KODI00003_00-KODIGPUTEST00001 |
 | VERSION | 01.00 |
-| APP_TYPE | 0 |
-| CATEGORY | gde (Non-Game Mini App / Video Service Native App) |
-| FORMAT | obs |
-| ATTRIBUTE | 0x20814016 |
-| ATTRIBUTE2 | 0x6 |
-| SYSTEM_VER | 0x3fc |
+| APP_TYPE | 1 (application) |
+| ATTRIBUTE | 0 |
+| CATEGORY | gd |
+| SYSTEM_VER | 0 |
 
-Stage C uses different launch values from the other two applications on
-purpose: the shell must start it as an app that may use Piglet (see "Why
-`eglGetDisplay` returned no display" below).
+Stage C uses the same launch values as the other two applications. An earlier
+build used different values and started to a black screen (see "The black
+screen, and why the metadata went back" below).
 
 The three applications have different TITLE_IDs, so all of them can be
 installed at the same time.
@@ -218,25 +216,94 @@ write-up: `[PIG]C-pglInitializeLibrary:229 - Failed to initialize platform
 layer!`, then `[PIG]E-eglGetDisplay:684 - Out of memory!`, and `eglGetDisplay`
 returning `NULL`; his fix was to launch the app under a non-game category.
 
-Hardware-verified projects use the RetroArch for PS4 launch values for any
-app that draws with Piglet, with the same OpenOrbis `create-fself` and default
-PAID (`0x3800000000000011`): `APP_TYPE 0`, `CATEGORY gde`, `FORMAT obs`,
-`ATTRIBUTE 0x20814016`, `ATTRIBUTE2 0x6`, `SYSTEM_VER 0x3fc`. Their notes say
-the plain OpenOrbis sample values make Piglet return no EGL display.
+### The black screen, and why the metadata went back
 
-So the fix is in the package metadata, not in the EGL code:
+The build after that (SHA-256 `a6a68234…`, commit `e96f244`) started to a
+**black screen**: no text, no report, no response. The build before it showed
+the CPU report screen. So the change of the package identity caused it, and
+those launch values are not valid for this console (firmware 6.72, GoldHEN).
 
-- Stage C now writes those launch values into `sce_sys/param.sfo`.
-- The main and Stage B packages keep their working values (`APP_TYPE 1`,
-  `CATEGORY gd`), because they do not use Piglet. Their code is unchanged.
-- `tools/check_pkg.py` takes the expected category as a third argument, so
-  `make verify` checks `gde` for Stage C and `gd` for the other two.
+What the toolchain itself does, read in
+`$OO_PS4_TOOLCHAIN/samples/piglet/Makefile`:
 
-The EGL step now also prints more data before the report screen: the size of
-`EGLNativeDisplayType` and `EGLDisplay`, the value of `EGL_DEFAULT_DISPLAY`,
-the returned handle, and `eglGetError()`. The step code stores the EGL error
-instead of our own `1`. If the call fails again, the log names the cause and
-points at `/dev/klog` (`[PIG] ... Out of memory`).
+| Field | OpenOrbis Piglet sample |
+|---|---|
+| APP_TYPE | 1 |
+| ATTRIBUTE | 0 (declared `maxsize 18`) |
+| CATEGORY | gde |
+| FORMAT | obs |
+| SYSTEM_VER | 1020 |
+| PAID | `0x3800000000000035` with `--authinfo` |
+
+The sample keeps `APP_TYPE 1`. The black-screen build used `APP_TYPE 0`,
+`ATTRIBUTE 0x20814016` and `ATTRIBUTE2 6`, and the sample uses none of them.
+`ATTRIBUTE 0x20814016` sets many flag bits at once; a flag bit can change how
+the shell starts and shows the app. A black screen with no output at all fits
+a launch and display path that differs from a normal application.
+
+Stage C now uses only values that are proven on this console: `APP_TYPE 1`,
+`ATTRIBUTE 0`, `CATEGORY gd`, `SYSTEM_VER 0`—the same as the main app, which
+installs, starts and draws. A GPU test that cannot be seen proves nothing.
+
+Two sample values remain candidates for a later, controlled test:
+`CATEGORY gde` with `FORMAT obs` (both are one change, because `FORMAT` is
+only meaningful with `gde`), and the sample PAID `0x3800000000000035` with
+`--authinfo`. Test them one step at a time and keep the CPU screen visible.
+
+### Stage C checkpoints
+
+Stage C no longer waits until the end to show what happened. It opens VideoOut
+first, then draws a checkpoint screen and presents it. After every step it
+redraws the screen and presents it again, so the TV always shows the last step
+and its result:
+
+| # | Checkpoint |
+|---|---|
+| 1 | Application entry (main) |
+| 2 | VideoOut open |
+| 3 | VideoOut flip queue |
+| 4 | CPU framebuffer memory |
+| 5 | CPU framebuffer register |
+| 6 | CPU screen presented |
+| 7 | Controller open |
+| 8 | Piglet module load |
+| 9 | Piglet configuration |
+| 10 | EGL display |
+| 11 | eglInitialize |
+| 12 | eglBindAPI |
+| 13 | eglChooseConfig |
+| 14 | eglCreateWindowSurface |
+| 15 | eglCreateContext |
+| 16 | eglMakeCurrent |
+| 17 | GPU scene |
+
+Each line shows `OK`, `FAIL`, or `....` (running) and the return code or error
+code. The line "Last line:" repeats the newest result in plain text. A step
+that fails keeps the screen visible; a step that hangs leaves its `....` line
+on the TV, which names the exact call that blocked.
+
+Every checkpoint also goes to stdout and to `/dev/klog`, with the prefix
+`stage-gpu:`. Read them with GoldHEN or FTP to `/dev/klog`.
+
+EGL now prints more data: the size of `EGLNativeDisplayType` and `EGLDisplay`,
+the value of `EGL_DEFAULT_DISPLAY`, the returned handle, and `eglGetError()`.
+The step code stores the EGL error instead of our own `1`.
+
+### Controlled metadata test (next steps, one change at a time)
+
+The order below keeps a working, visible application at every step. Build a
+PKG, run it on the console, and keep the result only if the CPU checkpoint
+screen appears and reaches `EGL display` with a real value:
+
+1. Control (this build): `APP_TYPE 1`, `ATTRIBUTE 0`, `CATEGORY gd`,
+   `SYSTEM_VER 0`. Expected: screen up, `EGL display` FAIL (as before).
+2. Change one field: `CATEGORY gde` and `FORMAT obs` only. Everything else
+   stays as the control. Expected: screen up; record whether `EGL display`
+   passes, and what the code shows.
+3. If step 2 keeps the screen but `EGL display` fails: change only the PAID to
+   the sample value `0x3800000000000035` (with the sample `--authinfo`).
+4. Never change `APP_TYPE`, `ATTRIBUTE`, `ATTRIBUTE2` or `SYSTEM_VER` without
+   a separate test, because the black screen came from that group.
 
 ### Why the ID changed (CE-32957-6)
 
@@ -308,10 +375,10 @@ Built on the Freebuff Linux VM on 2026-12-10:
 |---|---|---|---|
 | Toolchain | OpenOrbis v0.5.4, commit `0a1aaf9d` | same | same |
 | Compiler | clang 18.1.8, ld.lld 18.1.8 | same | same |
-| ELF | 142272 bytes | 124592 bytes | 127008 bytes |
-| eboot.bin | 121600 bytes | 103760 bytes | 106752 bytes |
+| ELF | 142272 bytes | 124592 bytes | 127256 bytes |
+| eboot.bin | 121600 bytes | 103760 bytes | 106832 bytes |
 | PKG | 6619136 bytes | 6619136 bytes | 6619136 bytes |
-| PKG SHA-256 | `158e2045a349476566ea4bac09b8ceb7fd112fc5840ef9e0eb754f050a4ca11c` | `8615dd5c2e1cfc830014ec770b5b050ee1f11ae066d1a595a55936e31ce4caa5` | `a6a682341600d32df606ad6f30ea05947a5077e9d4e024d2f4b3667142314179` |
+| PKG SHA-256 | `158e2045a349476566ea4bac09b8ceb7fd112fc5840ef9e0eb754f050a4ca11c` | `8615dd5c2e1cfc830014ec770b5b050ee1f11ae066d1a595a55936e31ce4caa5` | `c1a98f1099aed0f5a187d2bf6db8a23ae0421951f095227d1cda74cb5cf9d2e6` |
 | icon0.png | 512x512, from `icon.png` | same | same |
 
 A rebuild does not produce the same PKG bytes: `create-gp4` writes a build
@@ -338,12 +405,13 @@ Console status:
   GoldHEN 2.4b16.5: it installs, starts, draws, reads the controller, draws the
   colour bars and exits to the home screen. Stage B was not retested after that
   result.
-- Stage C was run on the same console: the app started, the Piglet module
-  loaded (`0x00000083`) and `scePigletSetConfigurationVSH` succeeded, then
-  `eglGetDisplay` returned no display and the CPU report screen showed
-  `GPU RENDER PATH: FAIL`. The package launch values were changed as
-  described above. The new PKG has **not** been run on a PS4 yet, so GPU
-  rendering is still unproven.
+- Stage C was run on the same console twice. The first build started, loaded
+  the Piglet module (`0x00000083`), `scePigletSetConfigurationVSH` succeeded,
+  `eglGetDisplay` returned no display, and the CPU report screen showed
+  `GPU RENDER PATH: FAIL`. The second build, with the changed launch values,
+  showed a black screen and no report. The checkpoint build (SHA-256
+  `c1a98f10…`) has **not** been run on a PS4 yet, so GPU rendering is still
+  unproven.
 
 ## Install on the console (manual step)
 
@@ -371,16 +439,31 @@ Stage C GPU test:
    drive as above) and install it with **Settings → GoldHEN → Package
    Installer**.
 2. Start **KodiPS4 GPU Test** and wait a few seconds.
-3. Expected on success: a dark screen with eight colour bars, four coloured
-   rectangles, an orange square that moves left and right, a green progress
-   bar and white text with the GL version, renderer name, frame number and
-   FPS. The scene ends after 45 seconds, or when you press CIRCLE or OPTIONS.
-4. After the scene, a report screen shows every step with OK or FAIL and an
-   error code, the number of frames, the average FPS, and the GL strings.
+3. Expected screen sequence:
+   - A dark screen with the title "KodiPS4 GPU Test  Stage C checkpoints"
+     appears at once. Lines 1 to 6 (application entry, VideoOut open, flip
+     queue, framebuffer memory, framebuffer register, CPU screen presented)
+     show `OK`.
+   - Line 7 (controller) shows `OK` or `FAIL`.
+   - Line 8 (Piglet module load) shows `OK`.
+   - Line 9 (Piglet configuration) shows `OK`.
+   - Line 10 (EGL display) shows `OK` or `FAIL` with a code. With the current
+     metadata it is expected to show `FAIL`.
+   - If line 10 fails, the screen stays on the TV for 90 seconds with all
+     lines and the "Last line:" text. Press CROSS to exit.
+   - If line 10 passes, lines 11 to 16 run, then the GPU scene draws for 45
+     seconds, then the report screen shows the frames, FPS and GL strings.
+   - If a line shows `....` and does not change, that call is blocked. Note
+     the line number and the "Last line:" text.
+4. On success the GPU scene shows eight colour bars, four coloured rectangles,
+   an orange square that moves left and right, a green progress bar and white
+text with the GL version, renderer name, frame number and FPS. The scene ends
+after 45 seconds, or when you press CIRCLE or OPTIONS.
+5. After the scene, the report screen shows every step with OK or FAIL and an
+error code, the number of frames, the average FPS, and the GL strings.
    Press CROSS to return to the home screen.
-5. If the GPU step fails, the report screen shows the failing call and its
-   error code. Report those lines, plus the `stage-gpu:` lines from the kernel
-   log (`/dev/klog`).
+6. If a step fails, report the failing line and its code, plus the
+   `stage-gpu:` lines from the kernel log (`/dev/klog`).
 
 If an application still fails, keep the console on and read the kernel log.
 `printf` output goes to the kernel log. Use GoldHEN's log viewer (or FTP to

@@ -1,40 +1,42 @@
 /*
- * KodiPS4 - Stage C: GPU render test
+ * KodiPS4 - Stage C: GPU render test, with checkpoints on the screen
  *
- * This program proves that the PS4 GPU can draw and present a frame:
+ * The program shows a CPU-drawn screen from the first moment that VideoOut
+ * works. After every step it redraws and presents the screen again, so the
+ * last visible line on the TV says where the program is. A step that fails,
+ * hangs or crashes leaves that line on the screen instead of a black screen.
  *
- *   1. load the OpenGL ES 2.0 library (libScePigletv2VSH)
- *   2. create an EGL display, surface and OpenGL ES 2.0 context
- *   3. draw a scene on the GPU with viewport, scissor and clear calls
- *   4. present the frames with a vsynced buffer swap
- *   5. free every resource, unload the module and show a report screen
+ * The steps are:
  *
- * Why no shader and no GNM:
+ *   1. application entry
+ *   2. VideoOut open
+ *   3. CPU framebuffer allocated, mapped and registered
+ *   4. CPU screen presented
+ *   5. controller open
+ *   6. load libScePigletv2VSH
+ *   7. scePigletSetConfigurationVSH
+ *   8. eglGetDisplay
+ *   9. eglInitialize, eglBindAPI, eglChooseConfig, surface, context, current
+ *  10. GPU scene with OpenGL ES 2.0, then a full report screen
  *
- * - The OpenOrbis toolchain has no GNM headers and no GNM sample. Its
- *   orbis/_types/gnm.h declares nothing usable, and it has no PSSL/PSBC
- *   shader compiler, so a GNM draw cannot be built from the toolchain alone.
- * - OpenGL ES 2.0 through libScePigletv2VSH needs no shader compiler, but
- *   on the PS4 glShaderBinary is the only way to provide a shader, and the
- *   system shader table symbol cannot be used from a plain C build.
- *
- * So this test uses the part of OpenGL ES that needs no shader program at
- * all. glClear writes whole rectangles of the GPU framebuffer, and
- * glScissor selects the rectangle, so solid rectangles, colour bars, a
- * moving object and even text (one clear per run of glyph pixels) are all
- * drawn by the GPU. If this works on the console, the GPU is initialized,
- * fed commands and presents correctly, and the next step is a shader.
- *
- * The CPU-drawn report screen shows every step and its result, so a failure
- * is visible on the screen and not only in the kernel log.
+ * Why no shader and no GNM: the OpenOrbis toolchain has no PSSL/PSBC shader
+ * compiler and no usable GNM headers, and on the PS4 glShaderBinary is the
+ * only way to give OpenGL ES a shader. So this test uses the part of OpenGL
+ * ES that needs no shader program: glClear with glScissor. If that draws, the
+ * GPU is initialized, fed commands and presents correctly, and the next step
+ * is a shader.
  *
  * Written against the public OpenOrbis headers.
  */
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/types.h>
 
 #include <orbis/Pigletv2VSH.h>
@@ -52,7 +54,7 @@
 #include "font8x8.h"
 
 #define APP_NAME        "KodiPS4 GPU Test"
-#define APP_VERSION     "0.1.0"
+#define APP_VERSION     "0.2.0"
 #define APP_BUILD_DATE  __DATE__ " " __TIME__
 
 #ifndef APP_CONTENT_ID
@@ -71,7 +73,7 @@
 #define TILING_MODE     1
 #define ASPECT_RATIO    0
 
-/* Colours for the CPU report screen, A8B8G8R8 */
+/* Colours for the CPU screens, A8B8G8R8 */
 #define COL_BG          0xFF101820u
 #define COL_PANEL       0xFF1C2630u
 #define COL_TEXT        0xFFF0F0F0u
@@ -79,60 +81,402 @@
 #define COL_ACCENT      0xFF4FA3FFu
 #define COL_GOOD        0xFF60D080u
 #define COL_BAD         0xFFFF6060u
+#define COL_BUSY        0xFFF0D040u
 
 /* GPU scene length, and the report screen timeout */
 #define SCENE_SECONDS   45
 #define REPORT_SECONDS  90
 
 /* ------------------------------------------------------------------ */
-/* Step log                                                            */
+/* Kernel log                                                          */
 /* ------------------------------------------------------------------ */
 
-#define MAX_STEPS 12
+static int g_klog = -1;
 
-typedef struct {
-    char name[40];
-    int ok;
-    int32_t rc;
-} GpuStep;
-
-static GpuStep g_steps[MAX_STEPS];
-static int g_step_count;
-
-static void step(const char *name, int ok, int32_t rc)
+static void log_open(void)
 {
-    GpuStep *s;
+    g_klog = open("/dev/klog", O_WRONLY | O_APPEND);
+    if (g_klog < 0)
+        g_klog = -1;
+}
 
-    if (g_step_count >= MAX_STEPS)
+/*
+ * Every message goes to stdout (usable with a debugger) and to /dev/klog
+ * (readable with GoldHEN or a klog server). The lines carry a fixed prefix
+ * so they are easy to find: "stage-gpu:".
+ */
+static void log_msg(const char *fmt, ...)
+{
+    char line[320];
+    va_list args;
+    int n;
+
+    va_start(args, fmt);
+    n = vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+
+    if (n < 0)
         return;
 
-    s = &g_steps[g_step_count++];
-    snprintf(s->name, sizeof(s->name), "%s", name);
-    s->ok = ok;
-    s->rc = rc;
+    printf("%s\n", line);
 
-    printf("stage-gpu: %-28s %s rc=0x%08X\n", name, ok ? "OK  " : "FAIL", (unsigned)rc);
+    if (g_klog >= 0) {
+        write(g_klog, line, (size_t)n);
+        write(g_klog, "\n", 1);
+    }
 }
 
 /* ------------------------------------------------------------------ */
-/* GPU state                                                           */
+/* CPU drawing                                                         */
 /* ------------------------------------------------------------------ */
 
-static int32_t       g_piglet = -1;
+static void fill_rect(uint32_t *fb, int x, int y, int w, int h, uint32_t colour)
+{
+    int ix, iy;
 
-static EGLDisplay    g_display = EGL_NO_DISPLAY;
-static EGLSurface    g_surface = EGL_NO_SURFACE;
-static EGLContext    g_context = EGL_NO_CONTEXT;
+    for (iy = y; iy < y + h; iy++) {
+        if (iy < 0 || iy >= FRAME_HEIGHT)
+            continue;
+        for (ix = x; ix < x + w; ix++) {
+            if (ix < 0 || ix >= FRAME_WIDTH)
+                continue;
+            fb[(size_t)iy * FRAME_WIDTH + ix] = colour;
+        }
+    }
+}
 
-static OrbisPglWindow g_window = { 0, 0, 0, 0 };
-static OrbisPglConfig g_config;
+static void draw_text(uint32_t *fb, int x, int y, const char *text, int scale, uint32_t colour)
+{
+    const uint8_t *glyph;
+    int row, col;
 
-static char          g_gl_version[96] = "";
-static char          g_gl_vendor[96] = "";
-static char          g_gl_renderer[96] = "";
+    for (; *text != '\0'; text++, x += 8 * scale) {
+        unsigned char ch = (unsigned char)*text;
 
-static int           g_gpu_ready = 0;
-static uint32_t      g_clear_calls = 0;
+        if (ch > 127)
+            ch = '?';
+
+        glyph = font8x8_basic[ch];
+        for (row = 0; row < 8; row++)
+            for (col = 0; col < 8; col++)
+                if (glyph[row] & (1u << col))
+                    fill_rect(fb, x + col * scale, y + row * scale, scale, scale, colour);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* VideoOut: the CPU screen                                            */
+/* ------------------------------------------------------------------ */
+
+static int          g_video = -1;
+static OrbisKernelEqueue g_flip_queue = 0;
+static void        *g_video_mem = NULL;
+static off_t        g_direct_off = 0;
+static size_t       g_direct_size = 0;
+static uint32_t    *g_buffers[FRAME_BUFFERS] = { NULL, NULL };
+static int          g_active = 0;
+static int          g_fb_ready = 0;
+static int64_t      g_flip_id = 0;
+
+static void video_push_frame(int64_t frame_id)
+{
+    OrbisKernelEvent ev;
+    OrbisVideoOutFlipStatus status;
+    int count = 0;
+
+    if (g_video < 0 || !g_fb_ready)
+        return;
+
+    sceVideoOutSubmitFlip(g_video, g_active, ORBIS_VIDEO_OUT_FLIP_VSYNC, frame_id);
+
+    for (;;) {
+        if (sceVideoOutGetFlipStatus(g_video, &status) < 0)
+            break;
+        if (status.flipArg == frame_id)
+            break;
+        if (sceKernelWaitEqueue(g_flip_queue, &ev, 1, &count, NULL) != 0)
+            break;
+    }
+
+    g_active = (g_active + 1) % FRAME_BUFFERS;
+}
+
+/* ------------------------------------------------------------------ */
+/* Checkpoint log                                                      */
+/* ------------------------------------------------------------------ */
+
+#define CK_MAX   20
+
+#define CK_PENDING  0
+#define CK_RUNNING  1
+#define CK_OK       2
+#define CK_FAIL     3
+
+typedef struct {
+    char    name[40];
+    int     state;
+    int32_t rc;
+} Checkpoint;
+
+static Checkpoint g_ck[CK_MAX];
+static int        g_ck_count;
+static int        g_screen_ready = 0;
+static char       g_last_line[96] = "";
+
+static char       g_gl_version[96] = "";
+static char       g_gl_vendor[96] = "";
+static char       g_gl_renderer[96] = "";
+
+static uint64_t   g_scene_frames = 0;
+static double     g_scene_seconds = 0.0;
+static double     g_scene_fps = 0.0;
+static int        g_scene_done = 0;
+
+static void screen_update(void);
+
+static int ck_begin(const char *name)
+{
+    Checkpoint *c;
+
+    if (g_ck_count >= CK_MAX)
+        return -1;
+
+    c = &g_ck[g_ck_count];
+    snprintf(c->name, sizeof(c->name), "%s", name);
+    c->state = CK_RUNNING;
+    c->rc = 0;
+
+    snprintf(g_last_line, sizeof(g_last_line), "%s started", name);
+    screen_update();
+
+    return g_ck_count++;
+}
+
+static void ck_end(int index, int ok, int32_t rc)
+{
+    if (index < 0 || index >= g_ck_count)
+        return;
+
+    g_ck[index].state = ok ? CK_OK : CK_FAIL;
+    g_ck[index].rc = rc;
+
+    snprintf(g_last_line, sizeof(g_last_line), "%s %s rc=0x%08X",
+             g_ck[index].name, ok ? "OK" : "FAIL", (unsigned)rc);
+    log_msg("stage-gpu: %-30s %s  rc=0x%08X",
+            g_ck[index].name, ok ? "OK  " : "FAIL", (unsigned)rc);
+
+    screen_update();
+}
+
+/* ------------------------------------------------------------------ */
+/* Checkpoint screen                                                   */
+/* ------------------------------------------------------------------ */
+
+static const char *state_text(int state)
+{
+    switch (state) {
+    case CK_OK:      return "OK  ";
+    case CK_FAIL:    return "FAIL";
+    case CK_RUNNING: return "....";
+    default:         return "    ";
+    }
+}
+
+static uint32_t state_colour(int state)
+{
+    switch (state) {
+    case CK_OK:      return COL_GOOD;
+    case CK_FAIL:    return COL_BAD;
+    case CK_RUNNING: return COL_BUSY;
+    default:         return COL_DIM;
+    }
+}
+
+static void draw_checkpoints(uint32_t *fb, uint64_t frame, int final)
+{
+    char line[192];
+    int y = 150;
+    int i;
+
+    memset(fb, 0, FRAME_BYTES);
+
+    fill_rect(fb, 0, 0, FRAME_WIDTH, 96, COL_PANEL);
+    fill_rect(fb, 0, 96, FRAME_WIDTH, 6, COL_ACCENT);
+
+    draw_text(fb, 60, 24, APP_NAME "  Stage C checkpoints", 4, COL_TEXT);
+    draw_text(fb, 60, 64, "build " APP_BUILD_DATE "   TITLE_ID KODI00003", 2, COL_DIM);
+
+    for (i = 0; i < g_ck_count; i++) {
+        snprintf(line, sizeof(line), "[%s] %-34s 0x%08X",
+                 state_text(g_ck[i].state), g_ck[i].name, (unsigned)g_ck[i].rc);
+        draw_text(fb, 60, y, line, 2, state_colour(g_ck[i].state));
+        y += 32;
+    }
+
+    if (i == 0) {
+        draw_text(fb, 60, y, "[    ] waiting for the first checkpoint", 2, COL_DIM);
+        y += 32;
+    }
+
+    y += 16;
+    fill_rect(fb, 60, y, FRAME_WIDTH - 120, 3, COL_ACCENT);
+    y += 24;
+
+    snprintf(line, sizeof(line), "Last line: %s",
+             g_last_line[0] ? g_last_line : "(none)");
+    draw_text(fb, 60, y, line, 2, COL_TEXT);
+    y += 32;
+
+    if (final) {
+        snprintf(line, sizeof(line), "GPU frames presented: %llu, %.1f s, %.1f FPS, done=%d",
+                 (unsigned long long)g_scene_frames, g_scene_seconds, g_scene_fps,
+                 g_scene_done);
+        draw_text(fb, 60, y, line, 2, COL_TEXT);
+        y += 32;
+
+        snprintf(line, sizeof(line), "GL_VERSION:  %s", g_gl_version[0] ? g_gl_version : "none");
+        draw_text(fb, 60, y, line, 2, COL_TEXT);
+        y += 32;
+
+        snprintf(line, sizeof(line), "GL_RENDERER: %s", g_gl_renderer[0] ? g_gl_renderer : "none");
+        draw_text(fb, 60, y, line, 2, COL_TEXT);
+        y += 32;
+
+        snprintf(line, sizeof(line), "Content ID:  %s", APP_CONTENT_ID);
+        draw_text(fb, 60, y, line, 2, COL_DIM);
+        y += 32;
+    }
+
+    fill_rect(fb, 0, FRAME_HEIGHT - 64, FRAME_WIDTH, 64, COL_PANEL);
+
+    if (final) {
+        snprintf(line, sizeof(line), "Report frame %llu   CROSS: exit to the PS4 menu",
+                 (unsigned long long)frame);
+    } else {
+        snprintf(line, sizeof(line), "Running. Screen %llu   CROSS: exit",
+                 (unsigned long long)frame);
+    }
+
+    draw_text(fb, 60, FRAME_HEIGHT - 40, line, 2, COL_ACCENT);
+}
+
+/*
+ * Redraw and present the checkpoint screen. This is the heart of the
+ * diagnostic build: the screen is never left stale, and a step that hangs
+ * leaves its "...." line and the "Last line" text on the TV.
+ */
+static void screen_update(void)
+{
+    if (!g_fb_ready || g_video < 0)
+        return;
+
+    draw_checkpoints(g_buffers[g_active], (uint64_t)g_flip_id, 0);
+    video_push_frame(g_flip_id++);
+    g_screen_ready = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* VideoOut setup                                                      */
+/* ------------------------------------------------------------------ */
+
+static int video_init(void)
+{
+    OrbisVideoOutBufferAttribute attr;
+    void *buffers[FRAME_BUFFERS];
+    int32_t rc;
+    int index;
+    int i;
+
+    index = ck_begin("VideoOut open");
+    rc = sceVideoOutOpen(ORBIS_VIDEO_USER_MAIN, ORBIS_VIDEO_OUT_BUS_MAIN, 0, NULL);
+    g_video = rc;
+
+    if (rc < 0) {
+        ck_end(index, 0, rc);
+        log_msg("stage-gpu: sceVideoOutOpen failed: 0x%08X", (unsigned)rc);
+        return -1;
+    }
+    ck_end(index, 1, rc);
+
+    index = ck_begin("VideoOut flip queue");
+    rc = sceKernelCreateEqueue(&g_flip_queue, "kodi-ps4-gpu flip");
+    if (rc < 0) {
+        ck_end(index, 0, rc);
+        return -1;
+    }
+    sceVideoOutAddFlipEvent(g_flip_queue, g_video, NULL);
+    ck_end(index, 1, rc);
+
+    index = ck_begin("CPU framebuffer memory");
+
+    g_direct_size = (size_t)FRAME_BYTES * FRAME_BUFFERS;
+    g_direct_size = (g_direct_size + DIRECT_ALIGN - 1) / DIRECT_ALIGN * DIRECT_ALIGN;
+
+    rc = sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), g_direct_size,
+                                       DIRECT_ALIGN, 3, &g_direct_off);
+    if (rc < 0) {
+        ck_end(index, 0, rc);
+        return -1;
+    }
+
+    rc = sceKernelMapDirectMemory(&g_video_mem, g_direct_size, 0x33, 0,
+                                  g_direct_off, DIRECT_ALIGN);
+    if (rc < 0) {
+        ck_end(index, 0, rc);
+        sceKernelReleaseDirectMemory(g_direct_off, g_direct_size);
+        g_direct_size = 0;
+        return -1;
+    }
+
+    for (i = 0; i < FRAME_BUFFERS; i++) {
+        g_buffers[i] = (uint32_t *)((uint8_t *)g_video_mem + (size_t)i * FRAME_BYTES);
+        buffers[i] = g_buffers[i];
+    }
+
+    ck_end(index, 1, 0);
+
+    index = ck_begin("CPU framebuffer register");
+
+    sceVideoOutSetBufferAttribute(&attr, PIXEL_FORMAT, TILING_MODE, ASPECT_RATIO,
+                                  FRAME_WIDTH, FRAME_HEIGHT, FRAME_WIDTH);
+
+    rc = sceVideoOutRegisterBuffers(g_video, 0, buffers, FRAME_BUFFERS, &attr);
+    if (rc < 0) {
+        ck_end(index, 0, rc);
+        return -1;
+    }
+
+    sceVideoOutSetFlipRate(g_video, ORBIS_VIDEO_OUT_FLIP_60HZ);
+    g_fb_ready = 1;
+    ck_end(index, 1, rc);
+
+    index = ck_begin("CPU screen presented");
+    ck_end(index, 1, 0);   /* ck_end calls screen_update, so a frame goes out */
+
+    return 0;
+}
+
+static void video_shutdown(void)
+{
+    g_fb_ready = 0;
+
+    if (g_video >= 0) {
+        sceVideoOutUnregisterBuffers(g_video, 0);
+        sceVideoOutClose(g_video);
+        g_video = -1;
+    }
+
+    if (g_flip_queue != 0) {
+        sceKernelDeleteEqueue(g_flip_queue);
+        g_flip_queue = 0;
+    }
+
+    if (g_direct_size != 0) {
+        sceKernelReleaseDirectMemory(g_direct_off, g_direct_size);
+        g_direct_size = 0;
+        g_video_mem = NULL;
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /* Console input                                                       */
@@ -146,22 +490,33 @@ static void pad_open(void)
 {
     OrbisUserServiceInitializeParams params;
     int32_t user_id = 0;
+    int32_t rc;
+    int index;
 
-    if (scePadInit() != 0)
+    index = ck_begin("Controller open");
+
+    rc = scePadInit();
+    if (rc != 0) {
+        ck_end(index, 0, rc);
         return;
+    }
 
     params.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
     if (sceUserServiceInitialize(&params) != 0)
-        printf("stage-gpu: sceUserServiceInitialize failed\n");
+        log_msg("stage-gpu: sceUserServiceInitialize failed");
 
     if (sceUserServiceGetInitialUser(&user_id) != 0)
         user_id = 0;
 
     g_pad = scePadOpen(user_id, 0, 0, NULL);
     if (g_pad < 0) {
-        printf("stage-gpu: scePadOpen failed: 0x%08X\n", (unsigned)g_pad);
+        log_msg("stage-gpu: scePadOpen failed: 0x%08X", (unsigned)g_pad);
+        ck_end(index, 0, g_pad);
         g_pad = -1;
+        return;
     }
+
+    ck_end(index, 1, g_pad);
 }
 
 static void pad_poll(void)
@@ -192,6 +547,22 @@ static void pad_close(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* GPU state                                                           */
+/* ------------------------------------------------------------------ */
+
+static int32_t       g_piglet = -1;
+
+static EGLDisplay    g_display = EGL_NO_DISPLAY;
+static EGLSurface    g_surface = EGL_NO_SURFACE;
+static EGLContext    g_context = EGL_NO_CONTEXT;
+
+static OrbisPglWindow g_window = { 0, 0, 0, 0 };
+static OrbisPglConfig g_config;
+
+static int           g_gpu_ready = 0;
+static uint32_t      g_clear_calls = 0;
+
+/* ------------------------------------------------------------------ */
 /* GPU drawing: clear + scissor rectangles, no shader                   */
 /* ------------------------------------------------------------------ */
 
@@ -200,7 +571,7 @@ static void gl_check(const char *where)
     GLenum err = glGetError();
 
     if (err != GL_NO_ERROR)
-        printf("stage-gpu: %s -> GL error 0x%04X\n", where, (unsigned)err);
+        log_msg("stage-gpu: %s -> GL error 0x%04X", where, (unsigned)err);
 }
 
 static void gpu_set_color(uint32_t rgb)
@@ -384,6 +755,7 @@ static int gpu_init(void)
     EGLint num_configs = 0;
     EGLint egl_error = EGL_SUCCESS;
     int32_t mstart = 0;
+    int index;
 
     const EGLint attribs[] = {
         EGL_RED_SIZE, 8,
@@ -413,10 +785,12 @@ static int gpu_init(void)
         prefix = "";
 
     snprintf(path, sizeof(path), "/%s/common/lib/libScePigletv2VSH.sprx", prefix);
-    printf("stage-gpu: loading %s\n", path);
+    log_msg("stage-gpu: loading %s", path);
+
+    index = ck_begin("Piglet module load");
     rc = (int32_t)sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &mstart);
     g_piglet = rc;
-    step("load libScePigletv2VSH", rc >= 0, rc);
+    ck_end(index, rc >= 0, rc);
     if (rc < 0)
         return 0;
 
@@ -434,13 +808,15 @@ static int gpu_init(void)
     g_config.dbgPosCmd_0x44 = FRAME_HEIGHT;
     g_config.unk_0x5C = 2;
 
+    log_msg("stage-gpu: config flags=0x%08X system=%u MB video=%u MB flexible=%u MB",
+            (unsigned)g_config.flags,
+            (unsigned)(g_config.systemSharedMemorySize / (1024u * 1024u)),
+            (unsigned)(g_config.videoSharedMemorySize / (1024u * 1024u)),
+            (unsigned)(g_config.maxMappedFlexibleMemory / (1024u * 1024u)));
+
+    index = ck_begin("Piglet configuration");
     rc = scePigletSetConfigurationVSH(&g_config) ? 1 : 0;
-    printf("stage-gpu: config flags=0x%08X system=%u MB video=%u MB flexible=%u MB\n",
-           (unsigned)g_config.flags,
-           (unsigned)(g_config.systemSharedMemorySize / (1024u * 1024u)),
-           (unsigned)(g_config.videoSharedMemorySize / (1024u * 1024u)),
-           (unsigned)(g_config.maxMappedFlexibleMemory / (1024u * 1024u)));
-    step("scePigletSetConfigurationVSH", rc == 1, rc);
+    ck_end(index, rc == 1, rc);
     if (rc != 1)
         return 0;
 
@@ -458,59 +834,64 @@ static int gpu_init(void)
      */
     (void)eglGetError();  /* start from EGL_SUCCESS */
 
-    printf("stage-gpu: EGL types: EGLNativeDisplayType %u bytes, "
-           "EGL_DEFAULT_DISPLAY %d, EGLDisplay %u bytes\n",
-           (unsigned)sizeof(EGLNativeDisplayType),
-           (int)EGL_DEFAULT_DISPLAY,
-           (unsigned)sizeof(EGLDisplay));
+    log_msg("stage-gpu: EGL types: EGLNativeDisplayType %u bytes, "
+            "EGL_DEFAULT_DISPLAY %d, EGLDisplay %u bytes",
+            (unsigned)sizeof(EGLNativeDisplayType),
+            (int)EGL_DEFAULT_DISPLAY,
+            (unsigned)sizeof(EGLDisplay));
 
+    index = ck_begin("EGL display");
     g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-
     egl_error = (EGLint)eglGetError();
-    printf("stage-gpu: eglGetDisplay -> %p (EGL_NO_DISPLAY is %p), eglGetError 0x%04X\n",
-           (void *)g_display, (void *)EGL_NO_DISPLAY, (unsigned)egl_error);
+
+    log_msg("stage-gpu: eglGetDisplay -> %p (EGL_NO_DISPLAY is %p), eglGetError 0x%04X",
+            (void *)g_display, (void *)EGL_NO_DISPLAY, (unsigned)egl_error);
 
     if (g_display == EGL_NO_DISPLAY) {
-        printf("stage-gpu: no EGL display. The module loaded and the configuration "
-               "was accepted, so the compositor did not give Piglet its video memory. "
-               "Check the param.sfo launch values (CATEGORY gde) and the "
-               "\"[PIG] ... Out of memory\" lines in /dev/klog.\n");
-        step("eglGetDisplay", 0, (int32_t)egl_error);
+        ck_end(index, 0, (int32_t)egl_error);
+        log_msg("stage-gpu: no EGL display. The module loaded and the configuration "
+                "was accepted, so the compositor did not give Piglet its video memory. "
+                "Read the \"[PIG]\" lines in /dev/klog with this report screen shown.");
         return 0;
     }
+    ck_end(index, 1, (int32_t)egl_error);
 
-    step("eglGetDisplay", 1, (int32_t)egl_error);
-
+    index = ck_begin("eglInitialize");
     rc = eglInitialize(g_display, &major, &minor) ? 0 : (int32_t)eglGetError();
-    step("eglInitialize", rc == 0, rc);
+    ck_end(index, rc == 0, rc);
     if (rc != 0)
         return 0;
-    printf("stage-gpu: EGL version %d.%d\n", major, minor);
+    log_msg("stage-gpu: EGL version %d.%d", major, minor);
 
+    index = ck_begin("eglBindAPI");
     rc = eglBindAPI(EGL_OPENGL_ES_API) ? 0 : (int32_t)eglGetError();
-    step("eglBindAPI", rc == 0, rc);
+    ck_end(index, rc == 0, rc);
     if (rc != 0)
         return 0;
 
+    index = ck_begin("eglChooseConfig");
     rc = eglChooseConfig(g_display, attribs, &config, 1, &num_configs) ? 0 : (int32_t)eglGetError();
-    step("eglChooseConfig", rc == 0 && num_configs >= 1, rc);
+    ck_end(index, rc == 0 && num_configs >= 1, rc);
     if (rc != 0 || num_configs < 1)
         return 0;
 
+    index = ck_begin("eglCreateWindowSurface");
     g_surface = eglCreateWindowSurface(g_display, config, &g_window, window_attribs);
     rc = (g_surface != EGL_NO_SURFACE) ? 0 : (int32_t)eglGetError();
-    step("eglCreateWindowSurface", rc == 0, rc);
+    ck_end(index, rc == 0, rc);
     if (rc != 0)
         return 0;
 
+    index = ck_begin("eglCreateContext");
     g_context = eglCreateContext(g_display, config, EGL_NO_CONTEXT, ctx_attribs);
     rc = (g_context != EGL_NO_CONTEXT) ? 0 : (int32_t)eglGetError();
-    step("eglCreateContext", rc == 0, rc);
+    ck_end(index, rc == 0, rc);
     if (rc != 0)
         return 0;
 
+    index = ck_begin("eglMakeCurrent");
     rc = eglMakeCurrent(g_display, g_surface, g_surface, g_context) ? 0 : (int32_t)eglGetError();
-    step("eglMakeCurrent", rc == 0, rc);
+    ck_end(index, rc == 0, rc);
     if (rc != 0)
         return 0;
 
@@ -524,13 +905,12 @@ static int gpu_init(void)
     snprintf(g_gl_renderer, sizeof(g_gl_renderer), "%s",
              (const char *)glGetString(GL_RENDERER));
 
-    printf("stage-gpu: GL_VERSION  %s\n", g_gl_version);
-    printf("stage-gpu: GL_VENDOR   %s\n", g_gl_vendor);
-    printf("stage-gpu: GL_RENDERER %s\n", g_gl_renderer);
+    log_msg("stage-gpu: GL_VERSION  %s", g_gl_version);
+    log_msg("stage-gpu: GL_VENDOR   %s", g_gl_vendor);
+    log_msg("stage-gpu: GL_RENDERER %s", g_gl_renderer);
 
     gl_check("after context creation");
 
-    step("GPU context ready", 1, 0);
     g_gpu_ready = 1;
     return 1;
 }
@@ -563,215 +943,7 @@ static void gpu_shutdown(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* CPU report screen                                                   */
-/* ------------------------------------------------------------------ */
-
-static int          g_video = -1;
-static OrbisKernelEqueue g_flip_queue = 0;
-static void        *g_video_mem = NULL;
-static off_t        g_direct_off = 0;
-static size_t       g_direct_size = 0;
-static uint32_t    *g_buffers[FRAME_BUFFERS] = { NULL, NULL };
-static int          g_active = 0;
-
-static double       g_scene_seconds = 0.0;
-static uint64_t     g_scene_frames = 0;
-static double       g_scene_fps = 0.0;
-static int          g_scene_done = 0;
-
-static void fill_rect(uint32_t *fb, int x, int y, int w, int h, uint32_t colour)
-{
-    int ix, iy;
-
-    for (iy = y; iy < y + h; iy++) {
-        if (iy < 0 || iy >= FRAME_HEIGHT)
-            continue;
-        for (ix = x; ix < x + w; ix++) {
-            if (ix < 0 || ix >= FRAME_WIDTH)
-                continue;
-            fb[(size_t)iy * FRAME_WIDTH + ix] = colour;
-        }
-    }
-}
-
-static void draw_text(uint32_t *fb, int x, int y, const char *text, int scale, uint32_t colour)
-{
-    const uint8_t *glyph;
-    int row, col;
-
-    for (; *text != '\0'; text++, x += 8 * scale) {
-        unsigned char ch = (unsigned char)*text;
-
-        if (ch > 127)
-            ch = '?';
-
-        glyph = font8x8_basic[ch];
-        for (row = 0; row < 8; row++)
-            for (col = 0; col < 8; col++)
-                if (glyph[row] & (1u << col))
-                    fill_rect(fb, x + col * scale, y + row * scale, scale, scale, colour);
-    }
-}
-
-static int video_init(void)
-{
-    OrbisVideoOutBufferAttribute attr;
-    void *buffers[FRAME_BUFFERS];
-    int i;
-
-    g_video = sceVideoOutOpen(ORBIS_VIDEO_USER_MAIN, ORBIS_VIDEO_OUT_BUS_MAIN, 0, NULL);
-    if (g_video < 0) {
-        printf("stage-gpu: sceVideoOutOpen failed: 0x%08X\n", (unsigned)g_video);
-        return -1;
-    }
-
-    if (sceKernelCreateEqueue(&g_flip_queue, "kodi-ps4-gpu flip") < 0) {
-        printf("stage-gpu: sceKernelCreateEqueue failed\n");
-        return -1;
-    }
-
-    sceVideoOutAddFlipEvent(g_flip_queue, g_video, NULL);
-
-    g_direct_size = (size_t)FRAME_BYTES * FRAME_BUFFERS;
-    g_direct_size = (g_direct_size + DIRECT_ALIGN - 1) / DIRECT_ALIGN * DIRECT_ALIGN;
-
-    if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), g_direct_size,
-                                      DIRECT_ALIGN, 3, &g_direct_off) < 0) {
-        printf("stage-gpu: sceKernelAllocateDirectMemory failed\n");
-        return -1;
-    }
-
-    if (sceKernelMapDirectMemory(&g_video_mem, g_direct_size, 0x33, 0,
-                                 g_direct_off, DIRECT_ALIGN) < 0) {
-        printf("stage-gpu: sceKernelMapDirectMemory failed\n");
-        sceKernelReleaseDirectMemory(g_direct_off, g_direct_size);
-        g_direct_size = 0;
-        return -1;
-    }
-
-    for (i = 0; i < FRAME_BUFFERS; i++) {
-        g_buffers[i] = (uint32_t *)((uint8_t *)g_video_mem + (size_t)i * FRAME_BYTES);
-        buffers[i] = g_buffers[i];
-    }
-
-    sceVideoOutSetBufferAttribute(&attr, PIXEL_FORMAT, TILING_MODE, ASPECT_RATIO,
-                                  FRAME_WIDTH, FRAME_HEIGHT, FRAME_WIDTH);
-
-    if (sceVideoOutRegisterBuffers(g_video, 0, buffers, FRAME_BUFFERS, &attr) < 0) {
-        printf("stage-gpu: sceVideoOutRegisterBuffers failed\n");
-        return -1;
-    }
-
-    sceVideoOutSetFlipRate(g_video, ORBIS_VIDEO_OUT_FLIP_60HZ);
-    g_active = 0;
-    return 0;
-}
-
-static void video_push_frame(int64_t frame_id)
-{
-    OrbisKernelEvent ev;
-    OrbisVideoOutFlipStatus status;
-    int count = 0;
-
-    sceVideoOutSubmitFlip(g_video, g_active, ORBIS_VIDEO_OUT_FLIP_VSYNC, frame_id);
-
-    for (;;) {
-        if (sceVideoOutGetFlipStatus(g_video, &status) < 0)
-            break;
-        if (status.flipArg == frame_id)
-            break;
-        if (sceKernelWaitEqueue(g_flip_queue, &ev, 1, &count, NULL) != 0)
-            break;
-    }
-
-    g_active = (g_active + 1) % FRAME_BUFFERS;
-}
-
-static void video_shutdown(void)
-{
-    if (g_video >= 0) {
-        sceVideoOutUnregisterBuffers(g_video, 0);
-        sceVideoOutClose(g_video);
-        g_video = -1;
-    }
-
-    if (g_flip_queue != 0) {
-        sceKernelDeleteEqueue(g_flip_queue);
-        g_flip_queue = 0;
-    }
-
-    if (g_direct_size != 0) {
-        sceKernelReleaseDirectMemory(g_direct_off, g_direct_size);
-        g_direct_size = 0;
-        g_video_mem = NULL;
-    }
-}
-
-static void draw_report(uint32_t *fb, uint64_t frame, double seconds)
-{
-    char line[192];
-    int y = 230;
-    int i;
-    int ok = g_scene_done;
-
-    memset(fb, 0, FRAME_BYTES);
-
-    fill_rect(fb, 0, 0, FRAME_WIDTH, 150, COL_PANEL);
-    fill_rect(fb, 0, 150, FRAME_WIDTH, 6, COL_ACCENT);
-
-    draw_text(fb, 70, 30, APP_NAME " v" APP_VERSION, 5, COL_TEXT);
-    draw_text(fb, 70, 95, "Stage C: GPU render test, " APP_BUILD_DATE, 2, COL_DIM);
-
-    if (ok)
-        draw_text(fb, 70, 180, "GPU RENDER PATH: PASS", 3, COL_GOOD);
-    else
-        draw_text(fb, 70, 180, "GPU RENDER PATH: FAIL, see the steps below", 3, COL_BAD);
-
-    for (i = 0; i < g_step_count; i++) {
-        snprintf(line, sizeof(line), "%-30s %s  0x%08X",
-                 g_steps[i].name, g_steps[i].ok ? "OK  " : "FAIL",
-                 (unsigned)g_steps[i].rc);
-        draw_text(fb, 70, y, line, 2, g_steps[i].ok ? COL_GOOD : COL_BAD);
-        y += 34;
-    }
-
-    y += 20;
-    fill_rect(fb, 70, y, FRAME_WIDTH - 140, 3, COL_ACCENT);
-    y += 20;
-
-    snprintf(line, sizeof(line), "GPU frames presented: %llu",
-             (unsigned long long)g_scene_frames);
-    draw_text(fb, 70, y, line, 2, COL_TEXT);
-    y += 34;
-
-    snprintf(line, sizeof(line), "GPU scene: %.1f s, average %.1f FPS, %.0f clears per frame",
-             g_scene_seconds, g_scene_fps,
-             g_scene_frames ? (double)g_clear_calls / (double)g_scene_frames : 0.0);
-    draw_text(fb, 70, y, line, 2, COL_TEXT);
-    y += 34;
-
-    snprintf(line, sizeof(line), "GL_VERSION:  %s", g_gl_version[0] ? g_gl_version : "none");
-    draw_text(fb, 70, y, line, 2, COL_TEXT);
-    y += 34;
-
-    snprintf(line, sizeof(line), "GL_RENDERER: %s", g_gl_renderer[0] ? g_gl_renderer : "none");
-    draw_text(fb, 70, y, line, 2, COL_TEXT);
-    y += 34;
-
-    snprintf(line, sizeof(line), "Content ID:  %s", APP_CONTENT_ID);
-    draw_text(fb, 70, y, line, 2, COL_DIM);
-    y += 34;
-
-    snprintf(line, sizeof(line), "Report frame %llu, %.0f s of %d s",
-             (unsigned long long)frame, seconds, REPORT_SECONDS);
-    draw_text(fb, 70, y, line, 2, COL_DIM);
-
-    fill_rect(fb, 0, FRAME_HEIGHT - 70, FRAME_WIDTH, 70, COL_PANEL);
-    draw_text(fb, 70, FRAME_HEIGHT - 48, "CROSS: exit to the PS4 menu", 2, COL_ACCENT);
-}
-
-/* ------------------------------------------------------------------ */
-/* Main                                                                */
+/* GPU scene                                                           */
 /* ------------------------------------------------------------------ */
 
 static void run_gpu_scene(void)
@@ -780,8 +952,11 @@ static void run_gpu_scene(void)
     uint64_t last_measure_us = start_us;
     uint64_t last_frames = 0;
     uint64_t frame = 0;
+    int index;
 
-    printf("stage-gpu: scene start\n");
+    log_msg("stage-gpu: scene start");
+
+    index = ck_begin("GPU scene");
 
     while (g_gpu_ready) {
         uint64_t now;
@@ -792,7 +967,7 @@ static void run_gpu_scene(void)
 
         if (pad_pressed(ORBIS_PAD_BUTTON_CIRCLE) ||
             pad_pressed(ORBIS_PAD_BUTTON_OPTIONS)) {
-            printf("stage-gpu: stop button pressed, ending the scene\n");
+            log_msg("stage-gpu: stop button pressed, ending the scene");
             break;
         }
 
@@ -803,7 +978,7 @@ static void run_gpu_scene(void)
         gpu_render_frame(frame, seconds, g_scene_fps);
 
         if (!eglSwapBuffers(g_display, g_surface)) {
-            printf("stage-gpu: eglSwapBuffers failed: 0x%08X\n", (unsigned)eglGetError());
+            log_msg("stage-gpu: eglSwapBuffers failed: 0x%08X", (unsigned)eglGetError());
             break;
         }
 
@@ -816,8 +991,8 @@ static void run_gpu_scene(void)
             last_measure_us = now;
             last_frames = frame;
 
-            printf("stage-gpu: %llu frames, %.1f FPS\n",
-                   (unsigned long long)frame, g_scene_fps);
+            log_msg("stage-gpu: %llu frames, %.1f FPS",
+                    (unsigned long long)frame, g_scene_fps);
         }
 
         if (seconds >= (double)SCENE_SECONDS)
@@ -827,19 +1002,23 @@ static void run_gpu_scene(void)
     g_scene_frames = frame;
     g_scene_seconds = (double)(sceKernelGetProcessTime() - start_us) / 1000000.0;
     g_scene_done = g_scene_frames > 0;
-    step("GPU scene", g_scene_done, (int32_t)g_scene_frames);
+    ck_end(index, g_scene_done, (int32_t)g_scene_frames);
 
-    printf("stage-gpu: scene end, %llu frames in %.1f s\n",
-           (unsigned long long)g_scene_frames, g_scene_seconds);
+    log_msg("stage-gpu: scene end, %llu frames in %.1f s",
+            (unsigned long long)g_scene_frames, g_scene_seconds);
 }
+
+/* ------------------------------------------------------------------ */
+/* Report screen                                                       */
+/* ------------------------------------------------------------------ */
 
 static void run_report_screen(void)
 {
     uint64_t start_us;
     uint64_t frame = 0;
 
-    if (video_init() != 0) {
-        printf("stage-gpu: no video output for the report screen\n");
+    if (!g_fb_ready) {
+        log_msg("stage-gpu: no video output for the report screen, nothing to show");
         return;
     }
 
@@ -856,42 +1035,64 @@ static void run_report_screen(void)
         if (seconds >= (double)REPORT_SECONDS)
             break;
 
-        draw_report(g_buffers[g_active], frame, seconds);
+        draw_checkpoints(g_buffers[g_active], frame, 1);
         video_push_frame((int64_t)frame);
         frame++;
 
         sceKernelUsleep(16000);
     }
 
-    video_shutdown();
+    log_msg("stage-gpu: report screen done after %llu frames", (unsigned long long)frame);
 }
+
+/* ------------------------------------------------------------------ */
+/* Main                                                                */
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv)
 {
+    int index;
+
     (void)argc;
     (void)argv;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    log_open();
 
-    printf("stage-gpu: %s v%s, built %s\n", APP_NAME, APP_VERSION, APP_BUILD_DATE);
-    printf("stage-gpu: content id %s\n", APP_CONTENT_ID);
+    log_msg("stage-gpu: %s v%s, built %s", APP_NAME, APP_VERSION, APP_BUILD_DATE);
+    log_msg("stage-gpu: content id %s", APP_CONTENT_ID);
+
+    /* The first two checkpoints have no screen yet: VideoOut must work
+     * before anything can be shown. They still reach /dev/klog. */
+    index = ck_begin("Application entry (main)");
+    ck_end(index, 1, 0);
+
+    if (video_init() != 0) {
+        log_msg("stage-gpu: VideoOut setup failed, no screen is possible");
+        sceKernelUsleep(5000000);
+        sceSystemServiceLoadExec("exit", NULL);
+        return 0;
+    }
+
+    log_msg("stage-gpu: CPU diagnostic screen is up");
 
     pad_open();
 
     if (gpu_init())
         run_gpu_scene();
     else
-        printf("stage-gpu: GPU init stopped at step %d\n", g_step_count);
+        log_msg("stage-gpu: GPU init stopped at checkpoint %d", g_ck_count);
 
     gpu_shutdown();
 
-    printf("stage-gpu: resources released, showing the report\n");
+    log_msg("stage-gpu: resources released, showing the report");
 
     run_report_screen();
 
     pad_close();
+    video_shutdown();
 
-    printf("stage-gpu: requesting exit\n");
+    log_msg("stage-gpu: requesting exit");
 
     sceSystemServiceLoadExec("exit", NULL);
 

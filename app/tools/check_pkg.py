@@ -223,6 +223,13 @@ def main():
         print("FORMAT:     %s" % sfo.get("FORMAT"))
         print("SYSTEM_VER: %s" % sfo.get("SYSTEM_VER"))
 
+        known = {"APP_TYPE", "APP_VER", "ATTRIBUTE", "CATEGORY", "CONTENT_ID",
+                 "DOWNLOAD_DATA_SIZE", "FORMAT", "ATTRIBUTE2", "SYSTEM_VER",
+                 "TITLE", "TITLE_ID", "VERSION"}
+        extra = sorted(set(sfo) - known)
+        if extra:
+            print("Other fields: %s" % ", ".join(extra))
+
         if sfo.get("CATEGORY") != category:
             fail("CATEGORY is %s, expected %s" % (sfo.get("CATEGORY"), category))
         if content_id and sfo.get("CONTENT_ID") != content_id:

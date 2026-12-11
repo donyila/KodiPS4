@@ -19,12 +19,9 @@
  *   9. eglInitialize, eglBindAPI, eglChooseConfig, surface, context, current
  *  10. GPU scene with OpenGL ES 2.0, then a full report screen
  *
- * Why no shader and no GNM: the OpenOrbis toolchain has no PSSL/PSBC shader
- * compiler and no usable GNM headers, and on the PS4 glShaderBinary is the
- * only way to give OpenGL ES a shader. So this test uses the part of OpenGL
- * ES that needs no shader program: glClear with glScissor. If that draws, the
- * GPU is initialized, fed commands and presents correctly, and the next step
- * is a shader.
+ * This step compiles and links real GLSL ES 1.00 shaders with the runtime
+ * compiler from libSceShaccVSH.sprx, then draws a coloured triangle with
+ * glDrawArrays. Piglet and EGL setup are unchanged from Step 1.
  *
  * Written against the public OpenOrbis headers.
  */
@@ -205,7 +202,7 @@ static void video_push_frame(int64_t frame_id)
 /* Checkpoint log                                                      */
 /* ------------------------------------------------------------------ */
 
-#define CK_MAX   20
+#define CK_MAX   40
 
 #define CK_PENDING  0
 #define CK_RUNNING  1
@@ -732,6 +729,15 @@ static void pad_close(void)
 /* ------------------------------------------------------------------ */
 
 static int32_t       g_piglet = -1;
+static int32_t       g_shacc = -1;
+
+static GLuint        g_vs = 0;
+static GLuint        g_fs = 0;
+static GLuint        g_program = 0;
+static GLint         g_attr_pos = -1;
+static GLint         g_attr_color = -1;
+static int           g_shaders_ready = 0;
+static int           g_first_frame = 1;
 
 static EGLDisplay    g_display = EGL_NO_DISPLAY;
 static EGLSurface    g_surface = EGL_NO_SURFACE;
@@ -849,80 +855,218 @@ static void gpu_text(float x, float y, const char *text, float scale, uint32_t r
 static void gpu_render_frame(uint64_t frame, double seconds, double fps)
 {
     char line[160];
-    int i;
-    float bar_w = (float)FRAME_WIDTH / 8.0f;
-    float t = (float)seconds;
+
+    static const GLfloat verts[] = {
+        /* x,     y,     r,   g,   b  */
+         0.0f,  0.6f,  1.0f, 0.0f, 0.0f,
+        -0.6f, -0.6f,  0.0f, 1.0f, 0.0f,
+         0.6f, -0.6f,  0.0f, 0.0f, 1.0f,
+    };
+
+    (void)seconds;
 
     glViewport(0, 0, FRAME_WIDTH, FRAME_HEIGHT);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
 
-    /* Background */
-    gpu_clear_all(0x101820u);
+    /* Dark background */
+    glClearColor(0.06f, 0.08f, 0.12f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
 
-    /* Header */
-    gpu_rect(0.0f, 0.0f, (float)FRAME_WIDTH, 150.0f, 0x1C2630u);
-    gpu_rect(0.0f, 150.0f, (float)FRAME_WIDTH, 6.0f, 0x4FA3FFu);
-
-    /* Eight colour bars */
-    for (i = 0; i < 8; i++) {
-        static const uint32_t bar_colour[8] = {
-            0xF0F0F0u, 0xF0D040u, 0x40D0D0u, 0x40A060u,
-            0xD060D0u, 0xE05050u, 0x4FA3FFu, 0x000000u,
-        };
-
-        gpu_rect((float)i * bar_w, 190.0f, bar_w - 2.0f, 200.0f, bar_colour[i]);
+    /* One large centered triangle, three vertex colours interpolated. */
+    if (g_shaders_ready && g_program != 0) {
+        glUseProgram(g_program);
+        glVertexAttribPointer((GLuint)g_attr_pos, 2, GL_FLOAT, GL_FALSE,
+                              5 * (GLsizei)sizeof(GLfloat), verts);
+        glEnableVertexAttribArray((GLuint)g_attr_pos);
+        glVertexAttribPointer((GLuint)g_attr_color, 3, GL_FLOAT, GL_FALSE,
+                              5 * (GLsizei)sizeof(GLfloat), verts + 2);
+        glEnableVertexAttribArray((GLuint)g_attr_color);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisableVertexAttribArray((GLuint)g_attr_pos);
+        glDisableVertexAttribArray((GLuint)g_attr_color);
+        glUseProgram(0);
     }
 
-    /* Four rectangles in a row */
-    for (i = 0; i < 4; i++) {
-        static const uint32_t rect_colour[4] = {
-            0x4FA3FFu, 0x40A060u, 0xF0D040u, 0x8060C0u,
-        };
-
-        gpu_rect(200.0f + (float)i * 400.0f, 450.0f, 300.0f, 120.0f, rect_colour[i]);
-    }
-
-    /* Moving object: a square that goes left and right and moves down */
-    {
-        float span = (float)FRAME_WIDTH - 260.0f;
-        float phase = t * 0.5f;
-        float frac = phase - (float)(int)phase;
-        float x = (frac < 0.5f) ? (frac * 2.0f) : (2.0f - frac * 2.0f);
-        float bob = (float)((int)(t * 2.0) % 2) * 60.0f;
-
-        gpu_rect(60.0f + x * span, 620.0f + bob, 200.0f, 200.0f, 0xF09040u);
-    }
-
-    /* Progress bar that grows with time */
-    {
-        float progress = (float)(seconds / (double)SCENE_SECONDS);
-
-        if (progress > 1.0f)
-            progress = 1.0f;
-
-        gpu_rect(60.0f, 860.0f, (float)FRAME_WIDTH - 120.0f, 40.0f, 0x1C2630u);
-        gpu_rect(60.0f, 860.0f, ((float)FRAME_WIDTH - 120.0f) * progress, 40.0f, 0x60D080u);
-    }
-
-    /* Text, drawn with scissored clears */
-    gpu_text(70.0f, 40.0f, "KodiPS4 GPU Test (Stage C)", 5.0f, 0xF0F0F0u);
-    gpu_text(70.0f, 100.0f, "Renderer: OpenGL ES 2.0 on the PS4 GPU", 2.0f, 0x8FA0B0u);
+    /* Status text via scissored clears (outside the triangle). */
+    gpu_text(70.0f, 40.0f, "KodiPS4 GPU Test - GLES2 triangle", 4.0f, 0xF0F0F0u);
+    gpu_text(70.0f, 90.0f, "Renderer: OpenGL ES 2.0 on the PS4 GPU", 2.0f, 0x8FA0B0u);
 
     snprintf(line, sizeof(line), "GL_VERSION:  %s", g_gl_version);
-    gpu_text(70.0f, 950.0f, line, 2.0f, 0xF0F0F0u);
+    gpu_text(70.0f, 960.0f, line, 2.0f, 0xF0F0F0u);
 
     snprintf(line, sizeof(line), "GL_RENDERER: %s", g_gl_renderer);
-    gpu_text(70.0f, 985.0f, line, 2.0f, 0xF0F0F0u);
+    gpu_text(70.0f, 990.0f, line, 2.0f, 0xF0F0F0u);
 
-    snprintf(line, sizeof(line), "Frame %llu   FPS %.1f   %dx%d vsync",
-             (unsigned long long)frame, fps, FRAME_WIDTH, FRAME_HEIGHT);
+    snprintf(line, sizeof(line), "Frame %llu   FPS %.1f",
+             (unsigned long long)frame, fps);
     gpu_text(70.0f, 1020.0f, line, 2.0f, 0x8FA0B0u);
 
-    gpu_text(70.0f, 1055.0f, "CIRCLE: stop the GPU scene", 2.0f, 0x8FA0B0u);
+    gpu_text(70.0f, 1055.0f, "CROSS: exit to the PS4 menu", 2.0f, 0x8FA0B0u);
 
     gl_check("render frame");
+}
+
+/* Helpers to read OpenGL info logs into /dev/klog. */
+static void log_shader_info_log(GLuint shader, const char *label)
+{
+    GLint length = 0;
+
+    glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &length);
+    if (length > 1) {
+        char buf[1024];
+        if (length > (GLint)sizeof(buf) - 1)
+            length = (GLint)sizeof(buf) - 1;
+        glGetShaderInfoLog(shader, length, NULL, buf);
+        buf[length] = '\0';
+        log_msg("stage-gpu: %s info log: %s", label, buf);
+    }
+}
+
+static void log_program_info_log(GLuint program, const char *label)
+{
+    GLint length = 0;
+
+    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &length);
+    if (length > 1) {
+        char buf[1024];
+        if (length > (GLint)sizeof(buf) - 1)
+            length = (GLint)sizeof(buf) - 1;
+        glGetProgramInfoLog(program, length, NULL, buf);
+        buf[length] = '\0';
+        log_msg("stage-gpu: %s info log: %s", label, buf);
+    }
+}
+
+static int gpu_compile_shaders(void)
+{
+    static const char *vs_src =
+        "attribute vec2 a_pos;\n"
+        "attribute vec3 a_color;\n"
+        "varying vec3 v_color;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+        "    v_color = a_color;\n"
+        "}\n";
+    static const char *fs_src =
+        "precision mediump float;\n"
+        "varying vec3 v_color;\n"
+        "void main() {\n"
+        "    gl_FragColor = vec4(v_color, 1.0);\n"
+        "}\n";
+    int idx;
+    GLint status = 0;
+
+    /* 3. Vertex shader creation */
+    idx = ck_begin("Vertex shader create");
+    g_vs = glCreateShader(GL_VERTEX_SHADER);
+    ck_end(idx, g_vs != 0, (int32_t)g_vs);
+    if (g_vs == 0) {
+        log_msg("stage-gpu: glCreateShader vertex failed");
+        return 0;
+    }
+
+    /* 4. Vertex shader compilation */
+    idx = ck_begin("Vertex shader compile");
+    glShaderSource(g_vs, 1, &vs_src, NULL);
+    glCompileShader(g_vs);
+    ck_end(idx, 1, 0);
+    gl_check("glCompileShader vertex");
+
+    /* 5. Vertex shader compile status */
+    idx = ck_begin("Vertex shader status");
+    glGetShaderiv(g_vs, GL_COMPILE_STATUS, &status);
+    if (status != GL_TRUE) {
+        log_shader_info_log(g_vs, "vertex shader");
+        ck_end(idx, 0, (int32_t)status);
+        log_msg("stage-gpu: vertex shader compile FAILED status=%d", (int)status);
+        return 0;
+    }
+    ck_end(idx, 1, (int32_t)status);
+    log_msg("stage-gpu: vertex shader compiled OK");
+
+    /* 6. Fragment shader creation */
+    idx = ck_begin("Fragment shader create");
+    g_fs = glCreateShader(GL_FRAGMENT_SHADER);
+    ck_end(idx, g_fs != 0, (int32_t)g_fs);
+    if (g_fs == 0) {
+        log_msg("stage-gpu: glCreateShader fragment failed");
+        return 0;
+    }
+
+    /* 7. Fragment shader compilation */
+    idx = ck_begin("Fragment shader compile");
+    glShaderSource(g_fs, 1, &fs_src, NULL);
+    glCompileShader(g_fs);
+    ck_end(idx, 1, 0);
+    gl_check("glCompileShader fragment");
+
+    /* 8. Fragment shader compile status */
+    idx = ck_begin("Fragment shader status");
+    status = 0;
+    glGetShaderiv(g_fs, GL_COMPILE_STATUS, &status);
+    if (status != GL_TRUE) {
+        log_shader_info_log(g_fs, "fragment shader");
+        ck_end(idx, 0, (int32_t)status);
+        log_msg("stage-gpu: fragment shader compile FAILED status=%d", (int)status);
+        return 0;
+    }
+    ck_end(idx, 1, (int32_t)status);
+    log_msg("stage-gpu: fragment shader compiled OK");
+
+    /* 9. Program creation */
+    idx = ck_begin("Program create");
+    g_program = glCreateProgram();
+    ck_end(idx, g_program != 0, (int32_t)g_program);
+    if (g_program == 0) {
+        log_msg("stage-gpu: glCreateProgram failed");
+        return 0;
+    }
+
+    /* 10. Shader attachment */
+    idx = ck_begin("Shader attach");
+    glAttachShader(g_program, g_vs);
+    glAttachShader(g_program, g_fs);
+    ck_end(idx, 1, 0);
+    gl_check("glAttachShader");
+
+    /* 11. Program linking */
+    idx = ck_begin("Program link");
+    glLinkProgram(g_program);
+    ck_end(idx, 1, 0);
+    gl_check("glLinkProgram");
+
+    /* 12. Program link status */
+    idx = ck_begin("Program link status");
+    status = 0;
+    glGetProgramiv(g_program, GL_LINK_STATUS, &status);
+    if (status != GL_TRUE) {
+        log_program_info_log(g_program, "program");
+        ck_end(idx, 0, (int32_t)status);
+        log_msg("stage-gpu: program link FAILED status=%d", (int)status);
+        return 0;
+    }
+    ck_end(idx, 1, (int32_t)status);
+    log_msg("stage-gpu: program linked OK");
+
+    /* 13. Attribute binding / location lookup */
+    idx = ck_begin("Attribute lookup");
+    g_attr_pos = glGetAttribLocation(g_program, "a_pos");
+    g_attr_color = glGetAttribLocation(g_program, "a_color");
+    ck_end(idx, g_attr_pos >= 0 && g_attr_color >= 0, 0);
+    log_msg("stage-gpu: a_pos=%d a_color=%d", (int)g_attr_pos, (int)g_attr_color);
+
+    if (g_attr_pos < 0 || g_attr_color < 0)
+        return 0;
+
+    /* 14. Viewport setup */
+    idx = ck_begin("Viewport setup");
+    glViewport(0, 0, FRAME_WIDTH, FRAME_HEIGHT);
+    ck_end(idx, 1, 0);
+
+    g_shaders_ready = 1;
+    return 1;
 }
 
 static int gpu_init(void)
@@ -979,6 +1123,114 @@ static int gpu_init(void)
     ck_end(index, rc >= 0, rc);
     if (rc < 0)
         return 0;
+
+    /* 1b. Shader compiler module (libSceShaccVSH.sprx).
+     *
+     * Piglet on retail firmware has its runtime GLSL compiler removed. The
+     * compiler lives in this separate module, which must be loaded and its
+     * handle given to Piglet before shaders can be compiled. References:
+     *   PacBrew/SDL ps4 branch src/video/ps4/SDL_ps4piglet.c (PS4_PigletInit)
+     *   Mayo1970/ioQuake3-PS4 code/ps4/ps4_glimp.c
+     *   alechurri/libultraship ps4 src/ship/port/ps4/Ps4Platform.cpp
+     */
+    {
+        const char *fixed_paths[] = {
+            "/data/self/system/common/lib/libSceShaccVSH.sprx",
+            "/app0/sce_module/libSceShaccVSH.sprx",
+            "/app0/assets/misc/libSceShaccVSH.sprx",
+            NULL,
+        };
+        char sandbox_path[256];
+        int fi;
+        int32_t mstart2 = 0;
+        int shacc_index;
+
+        if (prefix == NULL)
+            prefix = "";
+        snprintf(sandbox_path, sizeof(sandbox_path),
+                 "/%s/common/lib/libSceShaccVSH.sprx", prefix);
+
+        shacc_index = ck_begin("Shader compiler module load");
+        g_shacc = -1;
+        for (fi = 0; fixed_paths[fi] != NULL; fi++) {
+            int32_t r = (int32_t)sceKernelLoadStartModule(fixed_paths[fi], 0, NULL, 0, NULL, &mstart2);
+            log_msg("stage-gpu: try shacc %s -> 0x%08X", fixed_paths[fi], (unsigned)r);
+            if (r >= 0) {
+                g_shacc = r;
+                break;
+            }
+        }
+        if (g_shacc < 0) {
+            int32_t r = (int32_t)sceKernelLoadStartModule(sandbox_path, 0, NULL, 0, NULL, &mstart2);
+            log_msg("stage-gpu: try shacc %s -> 0x%08X", sandbox_path, (unsigned)r);
+            if (r >= 0)
+                g_shacc = r;
+        }
+        ck_end(shacc_index, g_shacc >= 0, g_shacc);
+        log_msg("stage-gpu: shader compiler module handle = %d", g_shacc);
+
+        if (g_shacc < 0) {
+            log_msg("stage-gpu: libSceShaccVSH.sprx could not be loaded; "
+                    "GLSL compilation is not available.");
+            return 0;
+        }
+    }
+
+    /* 1c. Patch Piglet so it knows the shader compiler is present.
+     *
+     * SDL-PS4 patches the Piglet module in memory (offsets verified for the
+     * 4.74 devkit Piglet). Without this, glCompileShader fails even when
+     * Shacc is loaded. Best effort: if patching fails we continue and let
+     * the shader compile checkpoint report the result. */
+    {
+        OrbisKernelModule handles[256];
+        size_t num_modules = 0;
+        OrbisKernelModuleInfo pinfo;
+        int pidx;
+        int patched = 0;
+        size_t ki;
+
+        memset(&pinfo, 0, sizeof(pinfo));
+        pinfo.size = sizeof(pinfo);
+
+        pidx = ck_begin("Piglet module patch");
+        if (sceKernelGetModuleList(handles, 256, &num_modules) == 0) {
+            for (ki = 0; ki < num_modules; ki++) {
+                OrbisKernelModuleInfo tmp;
+                memset(&tmp, 0, sizeof(tmp));
+                tmp.size = sizeof(tmp);
+                if (sceKernelGetModuleInfo(handles[ki], &tmp) == 0) {
+                    if (strstr(tmp.name, "Pigletv2VSH") != NULL) {
+                        pinfo = tmp;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (pinfo.segmentCount > 0 && pinfo.segmentInfo[0].address != NULL) {
+            void *base = pinfo.segmentInfo[0].address;
+            size_t sz = pinfo.segmentInfo[0].size;
+            if (sceKernelMprotect(base, sz, ORBIS_KERNEL_PROT_CPU_ALL) == 0) {
+                uint8_t *b = (uint8_t *)base;
+                static const uint8_t p_set_eax_to_1[] =
+                    { 0x31, 0xC0, 0xFF, 0xC0, 0x90 };
+                memcpy(b + 0x5451F, p_set_eax_to_1, sizeof(p_set_eax_to_1));
+                b[0xB2DEC] = 0;
+                b[0xB2DED] = 0;
+                b[0xB2DEE] = 1;
+                b[0xB2E21] = 1;
+                *(int32_t *)(b + 0xB2E24) = g_shacc;
+                patched = 1;
+                log_msg("stage-gpu: Piglet patched, shacc handle %d", g_shacc);
+            } else {
+                log_msg("stage-gpu: sceKernelMprotect on Piglet failed");
+            }
+        } else {
+            log_msg("stage-gpu: Piglet module base not found for patching");
+        }
+        ck_end(pidx, patched, patched ? 0 : -1);
+    }
 
     /* 2. Piglet memory configuration.
      *
@@ -1217,6 +1469,11 @@ static int gpu_init(void)
 
     gl_check("after context creation");
 
+    if (!gpu_compile_shaders()) {
+        log_msg("stage-gpu: shader compilation failed; see checkpoints above");
+        return 0;
+    }
+
     g_gpu_ready = 1;
     return 1;
 }
@@ -1240,11 +1497,32 @@ static void gpu_shutdown(void)
 
     g_gpu_ready = 0;
 
+    /* Release GL objects while a context may still be current. */
+    if (g_program != 0) {
+        glDeleteProgram(g_program);
+        g_program = 0;
+    }
+    if (g_vs != 0) {
+        glDeleteShader(g_vs);
+        g_vs = 0;
+    }
+    if (g_fs != 0) {
+        glDeleteShader(g_fs);
+        g_fs = 0;
+    }
+
     if (g_piglet >= 0) {
         int32_t mstop = 0;
 
         sceKernelStopUnloadModule((uint32_t)g_piglet, 0, NULL, 0, NULL, &mstop);
         g_piglet = -1;
+    }
+
+    if (g_shacc >= 0) {
+        int32_t mstop = 0;
+
+        sceKernelStopUnloadModule((uint32_t)g_shacc, 0, NULL, 0, NULL, &mstop);
+        g_shacc = -1;
     }
 }
 
@@ -1281,11 +1559,25 @@ static void run_gpu_scene(void)
         elapsed = now - start_us;
         seconds = (double)elapsed / 1000000.0;
 
-        gpu_render_frame(frame, seconds, g_scene_fps);
+        if (g_first_frame) {
+            int didx = ck_begin("First GPU draw call");
+            gpu_render_frame(frame, seconds, g_scene_fps);
+            ck_end(didx, 1, 0);
 
-        if (!eglSwapBuffers(g_display, g_surface)) {
-            log_msg("stage-gpu: eglSwapBuffers failed: 0x%08X", (unsigned)eglGetError());
-            break;
+            int sidx = ck_begin("EGL buffer swap");
+            if (!eglSwapBuffers(g_display, g_surface)) {
+                log_msg("stage-gpu: eglSwapBuffers failed: 0x%08X", (unsigned)eglGetError());
+                ck_end(sidx, 0, (int32_t)eglGetError());
+                break;
+            }
+            ck_end(sidx, 1, 0);
+            g_first_frame = 0;
+        } else {
+            gpu_render_frame(frame, seconds, g_scene_fps);
+            if (!eglSwapBuffers(g_display, g_surface)) {
+                log_msg("stage-gpu: eglSwapBuffers failed: 0x%08X", (unsigned)eglGetError());
+                break;
+            }
         }
 
         frame++;

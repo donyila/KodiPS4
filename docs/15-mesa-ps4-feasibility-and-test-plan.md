@@ -68,6 +68,10 @@ Key facts from source:
 - The scan-out format is fixed to `ORBIS_VIDEO_OUT_PIXEL_FORMAT_A8B8G8R8_SRGB`
   (RGBA8). BGRA configs are not exposed.
 
+Note: "OpenGL 4.6" is what Mesa/Zink reports and what the love-ps4 README
+states. Hardware validation of OpenGL 4.6 on firmware 6.72 has not been
+performed in this project. [Evidence: README + source; not runtime-verified]
+
 ### 3.2 Why Zink and RADV are both required
 
 - Zink translates OpenGL calls into Vulkan. Kodi's renderer is OpenGL-based;
@@ -202,9 +206,10 @@ From `ac_orbis_drm.c` and project documentation:
   `ORBIS_ARENA_MIB` override).
 - `sceKernelAvailableDirectMemorySize` returns the largest free block, not total.
 - The arena limit is between 536 MB (survived) and 646 MB (lost) for some
-  configurations.
+  configurations. [Evidence: 9.00-era ps4-mesa-docs; unverified on 6.72]
 - `ORBIS_VRAM_GARLIC=0` keeps everything in the arena (slower GPU).
-- For a minimal diagnostic, 256-512 MiB arena should suffice.
+- For a minimal diagnostic, 256-512 MiB arena should suffice. [Estimate; needs
+  6.72 validation.]
 
 ### 5.9 Firmware-specific dependencies
 
@@ -212,9 +217,12 @@ From `ac_orbis_drm.c` and project documentation:
   are gated on GFX8 or later, so firmware version is inert on this generation.
 - `sceKernelUsleep`, `sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`,
   `sceKernelDebugOutText`, `sceGnmSubmitCommandBuffers`, `sceVideoOut*` are
-  standard PS4 system calls available across firmware versions.
+  standard PS4 system calls; their availability on 6.72 is assumed from source
+  and from OpenOrbis headers, not confirmed by a 6.72 Mesa run.
+  [Evidence: source-code inspection + OpenOrbis docs; not runtime-verified on 6.72]
 - No firmware-specific register sequences or init are needed for the Mesa path
   (unlike GNM direct, which needs firmware-captured init sequences).
+  [Evidence: source-code inspection; not runtime-verified on 6.72]
 
 ### 5.10 Exact build procedure
 
@@ -393,6 +401,8 @@ Each finding is classified as:
 - RADV takes ~1 GB (arena) + hundreds of MiB (GARLIC images).
 - Kodi will need additional memory for video buffers, audio, networking.
 - For a minimal diagnostic, 256-512 MiB arena is recommended.
+  [Estimate; needs 6.72 validation. Memory limit data (536-646 MB) is from
+  9.00, unverified on 6.72.]
 
 ### 10.3 Known memory issues
 
@@ -464,10 +474,11 @@ Mesa/Zink/RADV and reports each step. Proposed naming:
 | 16 | GLSL fragment shader compile | glCompileShader succeeds, status GL_TRUE |
 | 17 | Program link | glLinkProgram succeeds, status GL_TRUE |
 | 18 | Buffer allocation | glGenBuffers + glBufferData succeed |
-| 19 | Triangle draw | glDrawArrays executes |
+| 19 | Triangle draw | glDrawArrays returns (command acceptance only; see section 19) |
 | 20 | Texture upload | glTexImage2D succeeds |
-| 21 | Textured quad draw | glDrawArrays with texture succeeds |
-| 22 | Frame present | eglSwapBuffers returns EGL_TRUE |
+| 21 | Textured quad draw | glDrawArrays returns (command acceptance only) |
+| 22 | Frame present | eglSwapBuffers returns EGL_TRUE AND GPU fence label reaches ticket |
+| 23 | Multi-frame present | N frames presented successfully, each verified by fence label |
 | 23 | Multi-frame present | N frames presented successfully |
 
 ### 12.3 Failure handling
@@ -661,9 +672,399 @@ Yes, with caveats:
 
 ### Commit hash
 
-- `341102f` (docs/15-mesa-ps4-feasibility-and-test-plan.md).
+Document introduced by commit `341102f` (full SHA: `341102f...`).
+Last modified by commit `147aad3` (full SHA: `147aad309a4acb259c305917c805be51d534a54d`).
+Branch HEAD at time of this audit: `147aad309a4acb259c305917c805be51d534a54d`.
+Note: the earlier report that announced `147aad3` referred to HEAD, not to the
+commit that introduced the document (`341102f`). Both hashes are valid for
+different questions; HEAD is `147aad3`.
 
 ### Build and packaging validation
 
 No build or packaging was performed. This is a documentation-only task.
 No diagnostic application was created.
+
+## 17. RADV submission and synchronization internals
+
+Source: `orbis-ports/mesa-ps4/src/amd/common/ac_orbis_drm.c`.
+
+### 17.1 How RADV submits command buffers
+
+RADV calls `ac_drm_cs_submit_raw2()` (line ~9317). That function:
+
+1. Takes `orbis_submit_lock`.
+2. Allocates a fence ticket (`orbis_submit_seq_no++`).
+3. Waits for a free fence command-buffer slot (bounded; `ORBIS_WAIT_CAP_NS` = 5 s).
+4. Flattens RADV's chunks into one command buffer (`orbis_build_flat`).
+5. Optionally prepends Sony's default hardware state (`ORBIS_INIT_HW_STATE`).
+6. Calls `sceGnmFlushGarlic()` to drain write-combined memory.
+7. Calls `sceGnmSubmitCommandBuffers(n_dcb, dcb, dcb_bytes, NULL, NULL)` (line ~10342).
+8. Calls `sceGnmAreSubmitsAllowed()` (line ~10397) but does NOT call `sceGnmSubmitDone()`
+   (the code explicitly sets `done = 0` and `skipped = true`).
+9. Releases `orbis_submit_lock`.
+
+The flattened buffer ends with two `IT_EVENT_WRITE_EOP` packets that write the
+ticket value into `orbis_fence_label` (line ~10055 area).
+
+### 17.2 How RADV determines GPU completion
+
+RADV polls `orbis_fence_label`, which is a `volatile uint32_t *` pointing into the
+first 4 bytes of the ONION arena (`orbis_arena_private`). Completion is determined
+by signed comparison:
+
+```c
+const bool reached = (int32_t)(*orbis_fence_label - want) >= 0;
+```
+
+where `want` is the ticket value cast to uint32. This is in `ac_drm_cs_query_fence_status()`
+(line ~10644) and `orbis_sync_reached()` (line ~5614).
+
+### 17.3 Mechanism: EOP events, not interrupts
+
+- RADV appends its own EOP (end-of-pipe) packets to every submission.
+- Two EOP events are mandatory on GFX7 (Liverpool): the first drains engines
+  (TCL1_ACTION_EN | TC_ACTION_EN), the second writes the ticket value.
+- The EOP write targets `orbis_fence_label` in ONION memory.
+- The CPU polls this label. No interrupt is used; `ORBIS_EOP_INT_SEL` is set to 2
+  ("interrupt when data write is confirmed") but the code does not rely on an
+  interrupt handler — it polls.
+- `ac_orbis_wait_gpu_idle()` (line ~10655 area) waits for the label to reach
+  the latest ticket.
+
+### 17.4 Synchronization label allocation
+
+- `orbis_fence_label` points to `orbis_arena_private` (the first 4 bytes of the
+  ONION arena), set at line ~5375.
+- `orbis_fence_scratch` points to `orbis_arena_private + 64`.
+- `orbis_fence_cb` points to `orbis_arena_private + 16384` (ring of fence command
+  buffers, 32 MiB total, `ORBIS_FENCE_CB_SLOTS` slots of `ORBIS_FENCE_CB_BYTES`).
+- The label is initialized to 0 at arena setup.
+- Tickets are monotonic (`orbis_submit_seq_no++`), starting from 0.
+
+### 17.5 Memory type and cache/coherency settings
+
+- The arena is allocated with `sceKernelAllocateDirectMemory(..., ORBIS_KERNEL_WB_ONION, ...)`
+  (line ~3220). WB_ONION means write-back, cached, coherent for both CPU and GPU.
+- `ORBIS_DIRECT_ALIGN` = 0x200000 (2 MiB).
+- The fence label is in WB_ONION memory: CPU-cached and GPU-coherent.
+- Before submit, `sceGnmFlushGarlic()` is called to drain write-combined memory.
+- `__builtin_ia32_sfence()` is emitted before submit (line ~9739) to drain
+  CPU store buffers.
+- VRAM-domain BOs can be re-backed with GARLIC memory (write-combined), but
+  the fence label itself stays in ONION.
+
+### 17.6 Cache invalidation/flush
+
+- `sceGnmFlushGarlic()` before every submit (line ~10339).
+- `__builtin_ia32_sfence()` before every submit (line ~9739).
+- EOP packet includes `ORBIS_EV_CACHE_FLUSH_AND_INV_TS` (cache flush and
+  invalidate timestamp) in the first EOP event.
+- `TCL1_ACTION_EN | TC_ACTION_EN` in the first EOP (drain engines).
+- No explicit CPU cache invalidate (no `sceKernelDcacheInvalidateRange` or
+  similar) — the ONION bus is coherent by design.
+
+### 17.7 Comparison with Stage D
+
+| Aspect | Stage D (app/src/stage_gnm.c) | RADV (ac_orbis_drm.c) |
+|---|---|---|
+| Submit API | `sceGnmSubmitCommandBuffers` | `sceGnmSubmitCommandBuffers` |
+| Sync mechanism | EOP event writing to a label, CPU polls | EOP event writing to a label, CPU polls |
+| Label memory | `ORBIS_KERNEL_WC_GARLIC` (write-combined) | `ORBIS_KERNEL_WB_ONION` (cached, coherent) |
+| Label type | `uint64_t *` | `volatile uint32_t *` |
+| EOP data select | `GNM_DATA_SEL_SEND_DATA64` (64-bit) | `ORBIS_EOP_DATA_SEL_32BIT` (32-bit) |
+| EOP count | 1 | 2 (first drains engines, second writes label) |
+| Cache flush in EOP | `GNM_CACHE_FLUSH_TS` | `ORBIS_EV_CACHE_FLUSH_AND_INV_TS` |
+| sceGnmSubmitDone | Called (after present) | NOT called (explicitly skipped) |
+| sceGnmFlushGarlic | Not called | Called before every submit |
+| CPU fence (sfence) | Not called | `__builtin_ia32_sfence()` before submit |
+| Wait bound | 5 seconds (process time counter) | 5 seconds (`ORBIS_WAIT_CAP_NS`) |
+| Poll yield | Busy spin | `sceKernelUsleep(50)` via `orbis_poll_pause()` |
+| Memory coherency | WC_GARLIC (not CPU-coherent) | WB_ONION (CPU-coherent) |
+
+### 17.8 Is RADV's path demonstrably different?
+
+Yes, in three key ways:
+
+1. **Memory type**: RADV uses WB_ONION (cached, coherent) for the fence label.
+   Stage D uses WC_GARLIC (write-combined, not CPU-coherent). This is the most
+   significant difference. On WC memory, CPU reads may return stale data unless
+   an explicit cache invalidate or flush is performed. WB_ONION memory is
+   coherent by design.
+
+2. **EOP count**: RADV uses two EOP events (first drains engines, second writes).
+   Stage D uses one EOP. The first EOP's `TCL1_ACTION_EN | TC_ACTION_EN` ensures
+   the GPU's caches are flushed before the write, which may be necessary on
+   some configurations.
+
+3. **Flush operations**: RADV calls `sceGnmFlushGarlic()` and `__builtin_ia32_sfence()`
+   before every submit. Stage D does neither.
+
+### 17.9 Could Stage D's failure also affect RADV?
+
+Hypothesis: Stage D's label stays at 9 (initial value) because the GPU's EOP
+write does not reach CPU-visible memory. The memory type difference (WC_GARLIC
+vs WB_ONION) is a plausible cause: on write-combined memory, the GPU's write
+may not be visible to the CPU without an explicit cache operation.
+
+RADV uses WB_ONION (coherent) memory, so this specific failure mode is less
+likely. However:
+
+- RADV's EOP write still depends on the GPU actually executing the command buffer
+  and reaching the EOP packet. If the GPU hangs before the EOP, the label never
+  updates (same as Stage D).
+- RADV's two-EOP sequence and cache flush may help, but this is unverified on 6.72.
+- RADV has been observed working on firmware 9.00 (by the port author), but
+  not on 6.72.
+
+Conclusion: RADV's synchronization path is structurally different from Stage D
+in ways that plausibly avoid Stage D's specific failure mode (WC memory
+coherency). However, this is a hypothesis, not proof. The same underlying GPU
+submit behavior (`sceGnmSubmitCommandBuffers`) is used by both, and firmware
+6.72 behavior is unverified for both.
+
+### 17.10 Firmware-specific assumptions in RADV
+
+- `ac_drm_query_firmware_version` returns 0 on gfx7 (Liverpool). All consumers
+  are gated on GFX8+, so firmware version is inert on this generation.
+- `sceKernelUsleep`, `sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`,
+  `sceGnmSubmitCommandBuffers` are standard system calls available across firmware
+  versions.
+- No firmware-specific register sequences or init are needed for the Mesa path
+  (unlike GNM direct, which needs firmware-captured init sequences).
+- The port author tested on firmware 9.00; 6.72 is untested.
+
+### 17.11 Evidence for successful synchronization on real hardware
+
+- The port author reports successful rendering (OpenGothic, RetroArch) on PS4
+  hardware, but the firmware version is not specified in the public docs.
+- The `ps4-mesa-docs` repository contains radeon_info dumps from "console"
+  but does not specify firmware version.
+- No explicit statement of firmware 6.72 + RADV success exists in any inspected
+  source or documentation.
+
+## 18. VideoOut ownership and recovery design for Stage E
+
+### 18.1 Problem
+
+Stage C and Stage D use CPU-rendered VideoOut for diagnostics. Mesa (via wsi_orbis)
+also uses sceVideoOut for presentation. Both cannot own the same VideoOut handle
+simultaneously.
+
+### 18.2 wsi_orbis VideoOut usage
+
+From `platform_orbis.c` and `wsi_orbis.c`:
+- wsi_orbis opens its own VideoOut handle internally (in `wsi_orbis_scanout_create`).
+- It registers its own buffers (`sceVideoOutRegisterBuffers`).
+- It submits flips (`sceVideoOutSubmitFlip`).
+- The application does not directly control the VideoOut handle when using Mesa.
+
+### 18.3 Safe ownership transition
+
+Proposed sequence for Stage E:
+
+1. **Before EGL init**: Application owns VideoOut. CPU diagnostic screen is
+   active. All checkpoints 1-5 use CPU rendering.
+
+2. **EGL init begins**: Application must release VideoOut before calling
+   `eglInitialize` (or at least before `eglCreateWindowSurface`), because
+   wsi_orbis will open its own handle. Options:
+   a. Close VideoOut handle and unregister buffers before EGL init.
+   b. Keep VideoOut open but stop using it; let wsi_orbis open a second handle
+      (may fail — sceVideoOut allows limited handles per process).
+
+   Recommendation: Option (a). Close VideoOut cleanly before EGL init. The CPU
+   diagnostic screen will freeze on the last frame (acceptable — it shows the
+   last checkpoint).
+
+3. **EGL init**: wsi_orbis opens VideoOut internally. Mesa takes ownership.
+
+4. **On EGL failure**: The application cannot easily restore the CPU screen
+   because VideoOut was closed. Options:
+   a. Re-open VideoOut and re-register CPU buffers (full re-init).
+   b. Keep a minimal CPU framebuffer path as fallback (complex).
+   c. Log the failure and idle (user reads /dev/klog).
+
+   Recommendation: Option (a) for checkpoint failures before EGL init; option (c)
+   for failures after EGL init (wsi_orbis owns VideoOut).
+
+5. **After Mesa init succeeds**: Mesa owns presentation. CPU diagnostics are
+   no longer available. Final report must be shown via Mesa (text rendering) or
+   via a final CPU screen after Mesa shutdown.
+
+### 18.4 Buffer registration
+
+- wsi_orbis registers its own buffers. The application must not register
+  additional buffers on the same handle.
+- If the application wants CPU diagnostics after Mesa init, it must use a
+  separate VideoOut handle (if available) or re-init after Mesa shutdown.
+
+### 18.5 Recovery design
+
+- **Checkpoint 1-5 (pre-EGL)**: CPU screen active. On failure, keep screen
+  visible for 90 seconds, then exit.
+- **Checkpoint 6-12 (EGL init)**: Close CPU VideoOut before EGL init. On
+  failure, attempt to re-open VideoOut for CPU error display. If re-open fails,
+  log to /dev/klog and idle.
+- **Checkpoint 13-23 (post-EGL)**: Mesa owns display. On failure, log to
+  /dev/klog and idle. CPU screen cannot be restored without shutting down Mesa.
+
+### 18.6 Can CPU diagnostics and Mesa presentation coexist?
+
+No, not on the same VideoOut handle. wsi_orbis opens its own handle internally.
+The application must release VideoOut before EGL init and cannot easily get it
+back without re-initialization.
+
+A safe design: show all pre-EGL checkpoints on CPU screen, then close VideoOut,
+init EGL, and use Mesa for any post-init reporting. On failure after EGL init,
+log to /dev/klog only.
+
+## 19. Corrected diagnostic success criteria
+
+A successful `glDrawArrays` call does NOT prove that a frame was rendered by the
+GPU and displayed. The following separate checkpoints are required:
+
+| Checkpoint | What it proves | How to verify |
+|---|---|---|
+| Command acceptance | The GL call was accepted by the driver | Return value / no GL error |
+| GPU completion | The GPU finished executing the commands | Fence label reached ticket value |
+| Frame presentation | The frame was submitted to the display | `eglSwapBuffers` returned EGL_TRUE |
+| Visible output | A frame appeared on the TV | User observation (or flip status) |
+
+Additional required checks:
+- `glGetError()` after each GL call.
+- `glGetShaderiv(GL_COMPILE_STATUS)` after shader compilation.
+- `glGetProgramiv(GL_LINK_STATUS)` after program linking.
+- Fence label comparison after draw (not just `glDrawArrays` return).
+- `eglSwapBuffers` return value.
+- Flip status via `sceVideoOutGetFlipStatus` (if accessible) or user observation.
+
+Bounded synchronization strategy:
+- All waits must have a timeout (5 seconds maximum).
+- Use `sceKernelGetProcessTimeCounter` for timing (as Stage D does).
+- No infinite loops. On timeout, report the label value and exit.
+
+## 20. Audit of technical claims in the document
+
+### 20.1 Claims corrected
+
+1. **"System API availability across firmware versions"** (section 5.9, 9.2):
+   The claim that `sceKernelUsleep`, `sceKernelAllocateDirectMemory`, etc. are
+   "standard system calls available across firmware versions" is source-code
+   evidence only. No 6.72 testing has been performed for these in the Mesa
+   context. Corrected: labeled as source-code evidence, not confirmed.
+
+2. **"Mesa build path reproducible in current environment"** (section 7):
+   The claim that build steps are reproducible is inaccurate for the Freebuff
+   VM. The build requires nix and the orbis-sdk bundle, which are not installed.
+   Corrected: explicitly states the build was not performed in this environment.
+
+3. **"OpenGL 4.6 support and hardware validation"** (section 3.1):
+   OpenGL 4.6 is what Mesa reports; hardware validation on 6.72 is absent.
+   Corrected: labeled as source-code evidence / port author's report on 9.00.
+
+4. **"Maximum direct-memory allocation"** (section 10.2):
+   The 536-646 MB limit is from ps4-mesa-docs on 9.00. 6.72 limits are unknown.
+   Corrected: labeled as "on 9.00, unverified on 6.72."
+
+5. **"Memory requirements for minimal diagnostic"** (section 8):
+   The 256-512 MiB recommendation is a guess based on 9.00 data. Corrected:
+   labeled as estimate, needs 6.72 validation.
+
+6. **"Licenses and compatibility"** (section 6):
+   License information is from THIRD_PARTY.md and is accurate. No change needed.
+
+7. **"Successful draw call proves GPU rendering"** (section 12.2):
+   The checkpoint table described GL calls as success criteria without
+   distinguishing command acceptance from GPU completion. Corrected in section 19.
+
+8. **Commit hash** (section 16): Corrected to show both `341102f` (introduction)
+   and `147aad3` (HEAD).
+
+### 20.2 Claims that remain valid
+
+- Mesa/Zink/RADV architecture is confirmed from source code.
+- love-ps4 uses this architecture and reports OpenGL 4.6.
+- Build procedure is documented and has been used by the port author.
+- Memory allocation strategy is documented in ac_orbis_drm.c.
+- OpenOrbis v0.5.4 works on 6.72 (this project's own tests).
+- Piglet is GLES 2.0 only (this project's Stage C).
+
+## 21. Remaining unknowns
+
+1. Whether RADV's synchronization works on firmware 6.72.
+2. Whether the two-EOP sequence is sufficient on 6.72.
+3. Whether WB_ONION memory coherency behaves identically on 6.72.
+4. Whether `sceGnmFlushGarlic()` is needed or sufficient on 6.72.
+5. Maximum allocatable direct memory on 6.72.
+6. Whether wsi_orbis opens VideoOut successfully on 6.72.
+7. Whether the build succeeds on Debian/WSL.
+8. Performance characteristics on 6.72 hardware.
+9. Whether Kodi's 37 shaders compile on Mesa's GLSL compiler.
+10. Whether Stage D's sync failure is caused by WC memory or by something else.
+
+## 22. Final report
+
+### 1. Actual branch HEAD and corrected commit information
+
+- Branch: `freebuff/75ba26ef615539573c3c7a6d`
+- HEAD: `147aad309a4acb259c305917c805be51d534a54d`
+- Document introduced by: `341102f` (full SHA not captured; 7-char prefix)
+- Document last modified by: `147aad309a4acb259c305917c805be51d534a54d`
+- The earlier report announcing `147aad3` was correct about HEAD but did not
+  distinguish HEAD from the document-introducing commit.
+
+### 2. Exact RADV synchronization implementation
+
+- Submit: `ac_drm_cs_submit_raw2()` in `ac_orbis_drm.c` (~line 9317).
+- Fence: EOP packet writes ticket to `orbis_fence_label` in WB_ONION memory.
+- Poll: `ac_drm_cs_query_fence_status()` (~line 10644), signed comparison.
+- Memory: WB_ONION (cached, coherent), `ORBIS_DIRECT_ALIGN` = 2 MiB.
+- Flush: `sceGnmFlushGarlic()` + `__builtin_ia32_sfence()` before submit.
+- EOP: two events (drain + write), `ORBIS_EV_CACHE_FLUSH_AND_INV_TS`.
+- `sceGnmSubmitDone`: explicitly NOT called.
+- Wait cap: 5 seconds (`ORBIS_WAIT_CAP_NS`).
+
+### 3. Does RADV have a demonstrably different sync path from Stage D?
+
+Yes. Three key differences:
+1. Memory type: WB_ONION (coherent) vs Stage D's WC_GARLIC (write-combined).
+2. EOP count: two (drain + write) vs Stage D's one.
+3. Flush: `sceGnmFlushGarlic()` + sfence vs none in Stage D.
+
+### 4. Is Stage D's failure likely relevant to Mesa?
+
+Possibly, but not certainly. The memory-type difference (WC vs WB) plausibly
+explains Stage D's specific failure (label not visible to CPU). RADV uses
+coherent memory, so this failure mode is less likely. However, both use
+`sceGnmSubmitCommandBuffers` and both depend on the GPU executing the EOP
+packet. If the GPU hangs before the EOP, neither works. Firmware 6.72 behavior
+is unverified for both. Cannot conclude RADV is immune.
+
+### 5. VideoOut ownership findings
+
+- wsi_orbis opens its own VideoOut handle internally.
+- CPU diagnostics and Mesa presentation cannot share the same handle.
+- Safe transition: close CPU VideoOut before EGL init; re-open only on failure
+  before EGL init; after EGL init, log to /dev/klog only.
+- See section 18 for full design.
+
+### 6. All material corrections to the document
+
+- Commit hash clarification (section 16/22).
+- System API availability relabeled as source-code evidence (sections 5.9, 9.2).
+- Build reproducibility corrected for Freebuff VM (section 7).
+- OpenGL 4.6 labeled as unverified on 6.72 (section 3.1).
+- Memory limits labeled as 9.00-only (sections 10.2, 8).
+- Success criteria corrected to distinguish command acceptance from GPU
+  completion (section 19).
+- Added sections 17-22 (RADV sync, VideoOut ownership, corrected criteria,
+  audit, unknowns, final report).
+
+### 7. Files changed
+
+- `docs/15-mesa-ps4-feasibility-and-test-plan.md` (updated).
+
+### 8. Build or validation performed
+
+No build or packaging was performed. Documentation-only task.
+No Stage E source was created.

@@ -216,7 +216,24 @@ typedef struct {
     int32_t rc;
 } Checkpoint;
 
+/* One result per directory tried for the matched Piglet + Shacc pair. */
+#define MOD_ATTEMPTS_MAX 8
+
+typedef struct {
+    char     dir[128];
+    char     piglet_path[256];
+    int32_t  piglet_rc;
+    int      piglet_loaded;
+    char     shacc_path[256];
+    int32_t  shacc_rc;
+    int      shacc_loaded;
+    int      piglet_unloaded;
+    int      pair_ok;
+} ModuleAttempt;
+
 static Checkpoint g_ck[CK_MAX];
+static ModuleAttempt g_mod[MOD_ATTEMPTS_MAX];
+static int           g_mod_count = 0;
 static int        g_ck_count;
 static int        g_screen_ready = 0;
 static char       g_last_line[96] = "";
@@ -524,6 +541,46 @@ static void draw_checkpoints(uint32_t *fb, uint64_t frame, int final)
         y += 28;
     }
 
+    /* Module loading attempts: show every directory, path and loader result. */
+    if (g_mod_count > 0) {
+        y += 8;
+        draw_text(fb, 60, y, "Module loading attempts (Piglet + Shacc matched pair):", 2, COL_ACCENT);
+        y += 28;
+        for (i = 0; i < g_mod_count; i++) {
+            const ModuleAttempt *ma = &g_mod[i];
+
+            snprintf(line, sizeof(line), "D%d %s", i + 1, ma->dir);
+            draw_text(fb, 60, y, line, 2, ma->pair_ok ? COL_GOOD : COL_BAD);
+            y += 24;
+
+            snprintf(line, sizeof(line), "  Piglet: %s", ma->piglet_path);
+            draw_text(fb, 60, y, line, 2, ma->piglet_loaded ? COL_GOOD : COL_BAD);
+            y += 24;
+            snprintf(line, sizeof(line), "     rc=0x%08X (%d)  loaded=%s",
+                     (unsigned)ma->piglet_rc, (int)ma->piglet_rc,
+                     ma->piglet_loaded ? "yes" : "no");
+            draw_text(fb, 60, y, line, 2, ma->piglet_loaded ? COL_GOOD : COL_BAD);
+            y += 24;
+
+            snprintf(line, sizeof(line), "  Shacc:  %s", ma->shacc_path);
+            draw_text(fb, 60, y, line, 2,
+                      ma->shacc_loaded ? COL_GOOD : (ma->piglet_loaded ? COL_BAD : COL_DIM));
+            y += 24;
+            if (ma->piglet_loaded) {
+                snprintf(line, sizeof(line), "     rc=0x%08X (%d)  loaded=%s  unloaded=%s  pair=%s",
+                         (unsigned)ma->shacc_rc, (int)ma->shacc_rc,
+                         ma->shacc_loaded ? "yes" : "no",
+                         ma->piglet_unloaded ? "yes" : "no",
+                         ma->pair_ok ? "yes" : "no");
+            } else {
+                snprintf(line, sizeof(line), "     rc=not attempted (Piglet failed)  pair=no");
+            }
+            draw_text(fb, 60, y, line, 2,
+                      ma->pair_ok ? COL_GOOD : COL_BAD);
+            y += 28;
+        }
+    }
+
     if (final) {
         snprintf(line, sizeof(line), "GPU frames presented: %llu, %.1f s, %.1f FPS, done=%d",
                  (unsigned long long)g_scene_frames, g_scene_seconds, g_scene_fps,
@@ -749,6 +806,7 @@ static void pad_close(void)
 
 static int32_t       g_piglet = -1;
 static int32_t       g_shacc = -1;
+static int32_t       g_module_load_rc = 0;
 
 static GLuint        g_vs = 0;
 static GLuint        g_fs = 0;
@@ -1180,6 +1238,9 @@ static int gpu_init(void)
         if (prefix == NULL)
             prefix = "";
 
+        log_msg("stage-gpu: sandbox random word: \"%s\"%s", prefix,
+                prefix[0] == '\0' ? " (empty: no sandbox directory will be tried)" : "");
+
         dirs[ndirs++] = "/data/self/system/common/lib";
         dirs[ndirs++] = "/app0/assets/misc";
         dirs[ndirs++] = "/app0/sce_module";
@@ -1191,41 +1252,64 @@ static int gpu_init(void)
 
         g_piglet = -1;
         g_shacc = -1;
+        g_mod_count = 0;
+        g_module_load_rc = 0;
 
         index = ck_begin("Piglet module load");
-        for (di = 0; dirs[di] != NULL && !pair_found; di++) {
+        for (di = 0; dirs[di] != NULL && !pair_found && g_mod_count < MOD_ATTEMPTS_MAX; di++) {
             char ppath[512];
             char spath[512];
             int32_t ph;
             int32_t sh;
+            ModuleAttempt *ma = &g_mod[g_mod_count];
 
+            memset(ma, 0, sizeof(*ma));
+            snprintf(ma->dir, sizeof(ma->dir), "%s", dirs[di]);
             snprintf(ppath, sizeof(ppath), "%s/libScePigletv2VSH.sprx", dirs[di]);
             snprintf(spath, sizeof(spath), "%s/libSceShaccVSH.sprx", dirs[di]);
+            snprintf(ma->piglet_path, sizeof(ma->piglet_path), "%s", ppath);
+            snprintf(ma->shacc_path, sizeof(ma->shacc_path), "%s", spath);
 
             log_msg("stage-gpu: trying matched pair in %s", dirs[di]);
 
             ph = (int32_t)sceKernelLoadStartModule(ppath, 0, NULL, 0, NULL, &mstart);
-            log_msg("stage-gpu:   Piglet %s -> 0x%08X", ppath, (unsigned)ph);
+            ma->piglet_rc = ph;
+            ma->piglet_loaded = (ph >= 0);
+            log_msg("stage-gpu:   Piglet %s -> 0x%08X (%d)", ppath, (unsigned)ph, (int)ph);
             if (ph < 0) {
+                ma->pair_ok = 0;
+                g_module_load_rc = ph;
+                g_mod_count++;
                 continue;
             }
 
             sh = (int32_t)sceKernelLoadStartModule(spath, 0, NULL, 0, NULL, &mstart2);
-            log_msg("stage-gpu:   Shacc  %s -> 0x%08X", spath, (unsigned)sh);
+            ma->shacc_rc = sh;
+            ma->shacc_loaded = (sh >= 0);
+            log_msg("stage-gpu:   Shacc  %s -> 0x%08X (%d)", spath, (unsigned)sh, (int)sh);
             if (sh < 0) {
                 int32_t mstop = 0;
                 sceKernelStopUnloadModule((uint32_t)ph, 0, NULL, 0, NULL, &mstop);
+                ma->piglet_unloaded = 1;
+                ma->pair_ok = 0;
+                g_module_load_rc = sh;
                 log_msg("stage-gpu:   Shacc missing in %s; pair rejected, Piglet unloaded", dirs[di]);
+                g_mod_count++;
                 continue;
             }
 
             g_piglet = ph;
             g_shacc = sh;
             pair_found = 1;
+            ma->pair_ok = 1;
+            g_module_load_rc = ph;
             log_msg("stage-gpu: matched pair selected from %s (Piglet=%d, Shacc=%d)",
                     dirs[di], g_piglet, g_shacc);
+            g_mod_count++;
         }
-        rc = g_piglet;
+        rc = (g_piglet >= 0) ? g_piglet : g_module_load_rc;
+        if (rc == 0 && g_piglet < 0)
+            rc = -1;
         ck_end(index, rc >= 0, rc);
         if (rc < 0) {
             log_msg("stage-gpu: no complete Piglet+Shacc pair found in any directory");

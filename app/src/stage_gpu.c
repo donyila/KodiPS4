@@ -54,7 +54,7 @@
 #include "font8x8.h"
 
 #define APP_NAME        "KodiPS4 GPU Test"
-#define APP_VERSION     "0.2.0"
+#define APP_VERSION     "0.3.0"
 #define APP_BUILD_DATE  __DATE__ " " __TIME__
 
 #ifndef APP_CONTENT_ID
@@ -227,6 +227,40 @@ static char       g_gl_version[96] = "";
 static char       g_gl_vendor[96] = "";
 static char       g_gl_renderer[96] = "";
 
+/*
+ * The four values of the eglGetDisplay step, kept apart on purpose. A handle
+ * (an address) and an error code (a small number) are different things and
+ * must never be printed as one value.
+ */
+static int32_t    g_egl_arg = 0;
+static uintptr_t  g_egl_return = 0;
+static uintptr_t  g_egl_no_display = 0;
+static int32_t    g_egl_error_before = 0;
+static int32_t    g_egl_error = 0;
+static int        g_egl_checked = 0;
+static int        g_egl_fail = 0;
+
+static const char *egl_error_name(int32_t error)
+{
+    switch (error) {
+    case 0x3000: return "EGL_SUCCESS (no error was set)";
+    case 0x3001: return "EGL_NOT_INITIALIZED";
+    case 0x3002: return "EGL_BAD_ACCESS";
+    case 0x3003: return "EGL_BAD_ALLOC";
+    case 0x3004: return "EGL_BAD_ATTRIBUTE";
+    case 0x3005: return "EGL_BAD_CONFIG";
+    case 0x3006: return "EGL_BAD_CONTEXT";
+    case 0x3007: return "EGL_BAD_CURRENT_SURFACE";
+    case 0x3008: return "EGL_BAD_DISPLAY";
+    case 0x3009: return "EGL_BAD_MATCH";
+    case 0x300A: return "EGL_BAD_NATIVE_PIXMAP";
+    case 0x300B: return "EGL_BAD_NATIVE_WINDOW";
+    case 0x300C: return "EGL_BAD_PARAMETER";
+    case 0x300D: return "EGL_BAD_SURFACE";
+    default:     return "unknown EGL error";
+    }
+}
+
 static uint64_t   g_scene_frames = 0;
 static double     g_scene_seconds = 0.0;
 static double     g_scene_fps = 0.0;
@@ -325,7 +359,35 @@ static void draw_checkpoints(uint32_t *fb, uint64_t frame, int final)
     snprintf(line, sizeof(line), "Last line: %s",
              g_last_line[0] ? g_last_line : "(none)");
     draw_text(fb, 60, y, line, 2, COL_TEXT);
-    y += 32;
+    y += 40;
+
+    if (g_egl_checked) {
+        snprintf(line, sizeof(line), "[1] native display argument : %d (0x%08X)",
+                 (int)g_egl_arg, (unsigned)g_egl_arg);
+        draw_text(fb, 60, y, line, 2, COL_TEXT);
+        y += 28;
+
+        snprintf(line, sizeof(line), "[2] eglGetDisplay returned : 0x%016llX",
+                 (unsigned long long)g_egl_return);
+        draw_text(fb, 60, y, line, 2, COL_TEXT);
+        y += 28;
+
+        snprintf(line, sizeof(line), "[3] EGL_NO_DISPLAY          : 0x%016llX",
+                 (unsigned long long)g_egl_no_display);
+        draw_text(fb, 60, y, line, 2, COL_TEXT);
+        y += 28;
+
+        snprintf(line, sizeof(line), "[4] eglGetError now         : 0x%04X %s",
+                 (unsigned)g_egl_error, egl_error_name(g_egl_error));
+        draw_text(fb, 60, y, line, 2, g_egl_fail ? COL_BAD : COL_GOOD);
+        y += 32;
+
+        if (g_egl_fail && g_egl_error == 0x3000) {
+            draw_text(fb, 60, y, "EGL_SUCCESS is not a failure code: the call set no EGL error.",
+                      2, COL_BUSY);
+            y += 28;
+        }
+    }
 
     if (final) {
         snprintf(line, sizeof(line), "GPU frames presented: %llu, %.1f s, %.1f FPS, done=%d",
@@ -827,34 +889,63 @@ static int gpu_init(void)
     /* 3. EGL display.
      *
      * eglGetDisplay takes an EGLNativeDisplayType. On Piglet that type is
-     * "int" (see EGL/eglplatform.h, __PIGLET__), EGL_DEFAULT_DISPLAY is 0,
-     * and EGLDisplay is a pointer. A return of EGL_NO_DISPLAY (NULL) means
-     * "no display"; it is not an error number. The handle value and the EGL
-     * error are printed on separate lines so they cannot be confused.
+     * "int" (see EGL/eglplatform.h, __PIGLET__, set by orbis/Pigletv2VSH.h),
+     * EGL_DEFAULT_DISPLAY is (int)0, EGLDisplay is a "void *" and
+     * EGL_NO_DISPLAY is NULL. A return of NULL means "no display"; it is not
+     * an error number.
+     *
+     * The four values are printed one per line, and the error is read before
+     * any other EGL call, so nothing can consume it first.
      */
-    (void)eglGetError();  /* start from EGL_SUCCESS */
-
-    log_msg("stage-gpu: EGL types: EGLNativeDisplayType %u bytes, "
-            "EGL_DEFAULT_DISPLAY %d, EGLDisplay %u bytes",
+    log_msg("stage-gpu: EGL type sizes: EGLNativeDisplayType %u bytes, "
+            "EGLDisplay %u bytes, EGLint %u bytes",
             (unsigned)sizeof(EGLNativeDisplayType),
-            (int)EGL_DEFAULT_DISPLAY,
-            (unsigned)sizeof(EGLDisplay));
+            (unsigned)sizeof(EGLDisplay),
+            (unsigned)sizeof(EGLint));
 
     index = ck_begin("EGL display");
-    g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    egl_error = (EGLint)eglGetError();
 
-    log_msg("stage-gpu: eglGetDisplay -> %p (EGL_NO_DISPLAY is %p), eglGetError 0x%04X",
-            (void *)g_display, (void *)EGL_NO_DISPLAY, (unsigned)egl_error);
+    g_egl_arg = (int32_t)EGL_DEFAULT_DISPLAY;
+
+    g_egl_error_before = (int32_t)eglGetError();  /* clear any earlier error */
+
+    log_msg("stage-gpu: calling eglGetDisplay(%d)", (int)g_egl_arg);
+
+    g_display = eglGetDisplay((EGLNativeDisplayType)g_egl_arg);
+    egl_error = (EGLint)eglGetError();   /* immediate: no EGL call in between */
+
+    g_egl_return = (uintptr_t)g_display;
+    g_egl_no_display = (uintptr_t)EGL_NO_DISPLAY;
+    g_egl_error = (int32_t)egl_error;
+    g_egl_checked = 1;
+
+    log_msg("stage-gpu: [1] native display argument : %d (0x%08X)",
+            (int)g_egl_arg, (unsigned)g_egl_arg);
+    log_msg("stage-gpu: [2] eglGetDisplay returned : 0x%016llX",
+            (unsigned long long)g_egl_return);
+    log_msg("stage-gpu: [3] EGL_NO_DISPLAY           : 0x%016llX",
+            (unsigned long long)g_egl_no_display);
+    log_msg("stage-gpu: [4] eglGetError (immediate)  : 0x%04X %s",
+            (unsigned)g_egl_error, egl_error_name(g_egl_error));
+    log_msg("stage-gpu: eglGetError before the call: 0x%04X %s",
+            (unsigned)g_egl_error_before, egl_error_name(g_egl_error_before));
 
     if (g_display == EGL_NO_DISPLAY) {
+        g_egl_fail = 1;
         ck_end(index, 0, (int32_t)egl_error);
+
+        if (egl_error == EGL_SUCCESS) {
+            log_msg("stage-gpu: eglGetDisplay returned EGL_NO_DISPLAY and set NO EGL error "
+                    "(0x3000 is EGL_SUCCESS). So 0x3000 did not cause the failure: Piglet "
+                    "refused the display before it reported an EGL error.");
+        }
+
         log_msg("stage-gpu: no EGL display. The module loaded and the configuration "
-                "was accepted, so the compositor did not give Piglet its video memory. "
-                "Read the \"[PIG]\" lines in /dev/klog with this report screen shown.");
+                "was accepted, so the failure is inside Piglet library start. Read the "
+                "\"[PIG]\" lines in /dev/klog with this report screen shown.");
         return 0;
     }
-    ck_end(index, 1, (int32_t)egl_error);
+    ck_end(index, 1, 0);
 
     index = ck_begin("eglInitialize");
     rc = eglInitialize(g_display, &major, &minor) ? 0 : (int32_t)eglGetError();

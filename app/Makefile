@@ -244,21 +244,25 @@ $(GPU_EBOOT): $(GPU_ELF) | $(GPU_BUILD)
 $(GPU_ICON): $(ICON) | $(GPU_BUILD)/sce_sys
 	cp $< $@
 
-# Stage C keeps the launch values that are proven on this console: the same
-# ones as the main app and the OpenOrbis samples (APP_TYPE 1, ATTRIBUTE 0,
-# CATEGORY gd, SYSTEM_VER 0). The previous build changed five fields at once
-# (APP_TYPE 0, CATEGORY gde, ATTRIBUTE 0x20814016, ATTRIBUTE2 6, FORMAT obs,
-# SYSTEM_VER 0x3fc) and started to a black screen, so none of those values is
-# used here. The diagnostic build must always launch and show the CPU screen.
+# Stage C metadata: ONE controlled change at a time.
 #
-# A controlled metadata test changes ONE field at a time and must keep the
-# CPU screen. See app/README.md for the order and the evidence.
+# Proven on the console (launches and shows the CPU screen): APP_TYPE 1,
+# ATTRIBUTE 0, CATEGORY gd, SYSTEM_VER 0, no ATTRIBUTE2, no FORMAT.
+#
+# Experiment 1 changes CATEGORY from gd to gde and nothing else. gde is the
+# category of the OpenOrbis Piglet sample, and Piglet is reported to run only
+# in gde. APP_TYPE, ATTRIBUTE, SYSTEM_VER, TITLE_ID, CONTENT_ID and the PAID
+# value stay as they are. ATTRIBUTE2 and FORMAT stay absent.
+#
+# The previous black screen came from changing five fields at once (APP_TYPE 0,
+# CATEGORY gde, ATTRIBUTE 0x20814016, ATTRIBUTE2 6, FORMAT obs, SYSTEM_VER
+# 0x3fc). See app/README.md for the order and the evidence.
 $(GPU_SFO): Makefile | $(GPU_BUILD)/sce_sys
 	$(BIN)/PkgTool.Core sfo_new $@
 	$(BIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(BIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
 	$(BIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
-	$(BIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(BIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde'
 	$(BIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(GPU_CONTENT_ID)'
 	$(BIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
 	$(BIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
@@ -279,7 +283,7 @@ verify: $(PKG) $(DIAG_PKG) $(GPU_PKG)
 	$(BIN)/readoelf $(DIAG_ELF)
 	$(PYTHON) tools/check_pkg.py $(DIAG_PKG) $(DIAG_CONTENT_ID)
 	$(BIN)/readoelf $(GPU_ELF)
-	$(PYTHON) tools/check_pkg.py $(GPU_PKG) $(GPU_CONTENT_ID) gd
+	$(PYTHON) tools/check_pkg.py $(GPU_PKG) $(GPU_CONTENT_ID) gde
 	@cmp -s $(ICON) $(DIAG_ICON) || { echo "Stage B icon0.png is not the official icon"; exit 1; }
 	@cmp -s $(ICON) $(GPU_ICON) || { echo "Stage C icon0.png is not the official icon"; exit 1; }
 	@echo "Icon: all three PKGs use sce_sys/icon0.png derived from $(OFFICIAL_ICON)"

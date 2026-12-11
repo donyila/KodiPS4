@@ -146,12 +146,16 @@ Stage C GPU test:
 | VERSION | 01.00 |
 | APP_TYPE | 1 (application) |
 | ATTRIBUTE | 0 |
-| CATEGORY | gd |
+| CATEGORY | gde |
+| FORMAT | not set |
+| SYSTEM_VER | 0 |
 | SYSTEM_VER | 0 |
 
-Stage C uses the same launch values as the other two applications. An earlier
-build used different values and started to a black screen (see "The black
-screen, and why the metadata went back" below).
+Stage C differs from the main and Stage B packages in **one** field only:
+`CATEGORY gde` instead of `gd`. That is the first controlled metadata
+experiment (see "Controlled metadata test" below). An earlier build changed
+five fields at once and started to a black screen (see "The black screen, and
+why the metadata went back").
 
 The three applications have different TITLE_IDs, so all of them can be
 installed at the same time.
@@ -189,10 +193,27 @@ Stage C program, or build a GNM renderer with the same shaders.
 
 ### Why `eglGetDisplay` returned no display
 
-The Stage C code path is correct, but the first console run stopped at
-`eglGetDisplay` with `FAIL 0x00000001`. That number was our own marker for
-"the call returned `EGL_NO_DISPLAY`", not an EGL error code. The call really
-did return no display.
+Run on the console with the checkpoint build, the CPU diagnostic screen was
+visible and checkpoints 1 to 9 were `OK`. Checkpoint 10 (`EGL display`) was
+`FAIL 0x00003000`.
+
+`0x3000` is `EGL_SUCCESS`, not an error. So the value is not the cause of the
+failure: the call returned no display and set no EGL error. The EGL
+specification allows this, because `eglGetDisplay` reports "no display" by its
+return value and not by an error code. The real failure is inside Piglet
+library start, before EGL reports anything.
+
+The code prints the four values apart so they cannot be confused:
+
+| # | Value | Type |
+|---|---|---|
+| 1 | native display argument, `EGL_DEFAULT_DISPLAY` | `int`, `0` |
+| 2 | return value of `eglGetDisplay` | `EGLDisplay`, an address |
+| 3 | `EGL_NO_DISPLAY` | `EGLDisplay`, `0` |
+| 4 | `eglGetError()` read at once after the call | `EGLint`, `0x3000` = `EGL_SUCCESS` |
+
+The error is read before any other EGL call, so nothing can consume it first.
+The same four values are also drawn on the checkpoint screen under the list.
 
 What the headers and the sample show:
 
@@ -285,8 +306,11 @@ on the TV, which names the exact call that blocked.
 Every checkpoint also goes to stdout and to `/dev/klog`, with the prefix
 `stage-gpu:`. Read them with GoldHEN or FTP to `/dev/klog`.
 
-EGL now prints more data: the size of `EGLNativeDisplayType` and `EGLDisplay`,
-the value of `EGL_DEFAULT_DISPLAY`, the returned handle, and `eglGetError()`.
+EGL now prints more data: the size of `EGLNativeDisplayType`, `EGLDisplay` and
+`EGLint`, the native display argument, the returned handle, `EGL_NO_DISPLAY`,
+`eglGetError()` with its name, and the error state before the call. Each value
+is on its own line, with the prefix `[1]` to `[4]`, and the same four lines are
+drawn on the checkpoint screen.
 The step code stores the EGL error instead of our own `1`.
 
 ### Controlled metadata test (next steps, one change at a time)
@@ -295,15 +319,20 @@ The order below keeps a working, visible application at every step. Build a
 PKG, run it on the console, and keep the result only if the CPU checkpoint
 screen appears and reaches `EGL display` with a real value:
 
-1. Control (this build): `APP_TYPE 1`, `ATTRIBUTE 0`, `CATEGORY gd`,
-   `SYSTEM_VER 0`. Expected: screen up, `EGL display` FAIL (as before).
-2. Change one field: `CATEGORY gde` and `FORMAT obs` only. Everything else
-   stays as the control. Expected: screen up; record whether `EGL display`
-   passes, and what the code shows.
-3. If step 2 keeps the screen but `EGL display` fails: change only the PAID to
-   the sample value `0x3800000000000035` (with the sample `--authinfo`).
+0. Control (commit `8afedc3`): `APP_TYPE 1`, `ATTRIBUTE 0`, `CATEGORY gd`,
+   `SYSTEM_VER 0`. Result on the console: screen up, checkpoints 1 to 9 `OK`,
+   `EGL display` `FAIL 0x00003000` (no display, no EGL error).
+1. **This build, one change:** `CATEGORY gde`. Everything else is the control:
+   `APP_TYPE 1`, `ATTRIBUTE 0`, `SYSTEM_VER 0`, no `ATTRIBUTE2`, no `FORMAT`,
+   same TITLE_ID, CONTENT_ID and PAID.
+   Expected: the same screen sequence. Record whether `EGL display` passes,
+   and the four EGL values.
+2. Only if step 1 keeps the screen and `EGL display` still fails: add `FORMAT
+obs`, still with `CATEGORY gde`. Nothing else.
+3. Only if step 2 keeps the screen and still fails: change only the PAID to the
+   sample value `0x3800000000000035` (with the sample `--authinfo`).
 4. Never change `APP_TYPE`, `ATTRIBUTE`, `ATTRIBUTE2` or `SYSTEM_VER` without
-   a separate test, because the black screen came from that group.
+a separate test, because the black screen came from that group.
 
 ### Why the ID changed (CE-32957-6)
 
@@ -369,16 +398,17 @@ public Orbis libraries that firmware 6.72 provides.
 
 ## Build result
 
-Built on the Freebuff Linux VM on 2026-12-10:
+Built on the Freebuff Linux VM on 2026-12-11 (Stage C `CATEGORY gde`, version
+0.3.0):
 
 | Item | Main | Stage B | Stage C (GPU) |
 |---|---|---|---|
 | Toolchain | OpenOrbis v0.5.4, commit `0a1aaf9d` | same | same |
 | Compiler | clang 18.1.8, ld.lld 18.1.8 | same | same |
-| ELF | 142272 bytes | 124592 bytes | 127256 bytes |
-| eboot.bin | 121600 bytes | 103760 bytes | 106832 bytes |
+| ELF | 142272 bytes | 124592 bytes | 127440 bytes |
+| eboot.bin | 121600 bytes | 103760 bytes | 107168 bytes |
 | PKG | 6619136 bytes | 6619136 bytes | 6619136 bytes |
-| PKG SHA-256 | `158e2045a349476566ea4bac09b8ceb7fd112fc5840ef9e0eb754f050a4ca11c` | `8615dd5c2e1cfc830014ec770b5b050ee1f11ae066d1a595a55936e31ce4caa5` | `c1a98f1099aed0f5a187d2bf6db8a23ae0421951f095227d1cda74cb5cf9d2e6` |
+| PKG SHA-256 | `e16a308bce2c218f1778b98a8711e2576d4b7401bec437b46a87227454a072e8` | `d73564ad258bbdfc9a64d0fadfdfbecf07fe29c9c274f012f79a73f435d3f409` | `85bbd834ef47d3b44aa94717d7f10d1cc7189cfd7ec70d0f78855aba0b0b9ba6` |
 | icon0.png | 512x512, from `icon.png` | same | same |
 
 A rebuild does not produce the same PKG bytes: `create-gp4` writes a build
@@ -405,13 +435,19 @@ Console status:
   GoldHEN 2.4b16.5: it installs, starts, draws, reads the controller, draws the
   colour bars and exits to the home screen. Stage B was not retested after that
   result.
-- Stage C was run on the same console twice. The first build started, loaded
-  the Piglet module (`0x00000083`), `scePigletSetConfigurationVSH` succeeded,
-  `eglGetDisplay` returned no display, and the CPU report screen showed
-  `GPU RENDER PATH: FAIL`. The second build, with the changed launch values,
-  showed a black screen and no report. The checkpoint build (SHA-256
-  `c1a98f10…`) has **not** been run on a PS4 yet, so GPU rendering is still
-  unproven.
+- Stage C was run on the same console four times.
+  1. First build (`gd`): started, loaded the Piglet module (`0x00000083`),
+     `scePigletSetConfigurationVSH` succeeded, `eglGetDisplay` returned no
+     display, report screen shown.
+  2. Second build, with five changed launch values: black screen.
+  3. Checkpoint build (`c1a98f10…`, `gd`): the CPU screen was visible and
+     checkpoints 1 to 9 were `OK` (application entry, VideoOut open, flip
+     queue, framebuffer memory, framebuffer register, CPU screen presented,
+     controller open, Piglet module load `0x0000008B`, Piglet configuration
+     `0x00000001`). Checkpoint 10 (`EGL display`) was `FAIL 0x00003000`, that
+     is `EGL_SUCCESS`: no display, no EGL error.
+  4. This build (`gde`, SHA-256 `85bbd834…`) has **not** been run on a PS4 yet.
+     GPU rendering is still unproven.
 
 ## Install on the console (manual step)
 
@@ -447,8 +483,10 @@ Stage C GPU test:
    - Line 7 (controller) shows `OK` or `FAIL`.
    - Line 8 (Piglet module load) shows `OK`.
    - Line 9 (Piglet configuration) shows `OK`.
-   - Line 10 (EGL display) shows `OK` or `FAIL` with a code. With the current
-     metadata it is expected to show `FAIL`.
+   - Line 10 (EGL display) shows `OK` or `FAIL` with a code, and the four
+     `[1]` to `[4]` lines under the list show the argument, the returned
+     handle, `EGL_NO_DISPLAY` and the error. With the `gd` control build it
+     showed `FAIL 0x00003000`; this build uses `gde`.
    - If line 10 fails, the screen stays on the TV for 90 seconds with all
      lines and the "Last line:" text. Press CROSS to exit.
    - If line 10 passes, lines 11 to 16 run, then the GPU scene draws for 45

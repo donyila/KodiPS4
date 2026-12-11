@@ -882,7 +882,8 @@ Timeout propagation caveats:
   GL timeout alone.
 - `ORBIS_WAIT_CAP_NS` (5 s) applies to fence command-buffer slot waits, not
   to the sync wait. It is not the effective upper bound for `glClientWaitSync`.
-- The effective upper bound is the GL timeout plus any intermediate wait time.
+- No finite end-to-end upper bound is established: the intermediate waits
+  are not independently proven to be bounded.
 - `orbis_sync_wait` can return `GL_TIMEOUT_EXPIRED` correctly when the
   deadline passes without the label reaching the ticket.
 - `glFinish` blocks indefinitely (no timeout parameter) and should not be
@@ -890,8 +891,8 @@ Timeout propagation caveats:
 
 Conclusion: `glClientWaitSync` is supported and uses a propagated timeout,
 but the end-to-end wait is not strictly bounded by the GL timeout due to
-intermediate waits. A five-second diagnostic timeout is enforceable only
-approximately.
+intermediate waits. A timeout requested through `glClientWaitSync` cannot be
+relied on as a strict end-to-end deadline.
 
 ### 17b.3 Proposed bounded sequence
 
@@ -1059,7 +1060,11 @@ Additional required checks:
 - Flip status via `sceVideoOutGetFlipStatus` (if accessible) or user observation.
 
 Bounded synchronization strategy:
-- All waits must have a timeout (5 seconds maximum).
+- Use finite timeouts for every API that exposes a timeout parameter.
+- Do not claim a strict five-second end-to-end bound for `glClientWaitSync`.
+- Intermediate driver waits may extend the total duration beyond the requested
+  timeout.
+- Do not use `glFinish()` in the diagnostic; it has no timeout parameter.
 - Use `sceKernelGetProcessTimeCounter` for timing (as Stage D does).
 - No infinite loops. On timeout, report the GL sync status and exit.
 

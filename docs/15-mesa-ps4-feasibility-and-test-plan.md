@@ -477,8 +477,8 @@ Mesa/Zink/RADV and reports each step. Proposed naming:
 | 19 | Triangle draw | glDrawArrays returns (command acceptance only; see section 19) |
 | 20 | Texture upload | glTexImage2D succeeds |
 | 21 | Textured quad draw | glDrawArrays returns (command acceptance only) |
-| 22 | Frame present | eglSwapBuffers returns EGL_TRUE AND GPU fence label reaches ticket |
-| 23 | Multi-frame present | N frames presented successfully, each verified by GPU fence |
+| 22 | Frame present | `eglSwapBuffers` returns EGL_TRUE |
+| 23 | Multi-frame present | N frames presented successfully, each verified by `glClientWaitSync` |
 
 ### 12.3 Failure handling
 
@@ -674,7 +674,9 @@ Yes, with caveats:
 Historical commit information (not current HEAD):
 - Original document introduction: `341102f` (7-char prefix; full SHA not captured).
 - Previous major documentation revision: `147aad309a4acb259c305917c805be51d534a54d`.
-- Latest audit revision (this update): `9fa3144a91b47318bca3f6f72f2969148ee41176`.
+- Audit revision 1: `9fa3144a91b47318bca3f6f72f2969148ee41176`.
+- Audit revision 2: `0ef0ff1e892c517f4f76e29e69cd815f0540b761`.
+- This document is the working copy; its commit is created by this update.
 
 These are historical references. The current branch HEAD changes with each
 commit; do not treat any of these as the live HEAD.
@@ -860,13 +862,36 @@ Source: Mesa main (`src/mesa/main/syncobj.c`), Zink (`src/gallium/drivers/zink/z
   Implemented in Mesa (`_mesa_ClientWaitSync`).
 - `glFinish()` — blocks until all commands complete.
 
-### 17b.2 Implementation path
+### 17b.2 Implementation path and timeout propagation
 
-- Zink implements pipe fences via `zink_fence_finish()` (zink_fence.c), which
-  calls `fence_wait()` → `zink_screen_timeline_wait()` → `vkWaitSemaphores()`.
-- `vkWaitSemaphores` calls RADV's sync provider (`orbis_sync_wait`), which
-  polls `orbis_fence_label` with a bounded wait (`ORBIS_WAIT_CAP_NS` = 5 s).
-- Therefore `glClientWaitSync` with a timeout is supported and bounded.
+- Mesa `client_wait_sync` (src/mesa/main/syncobj.c) calls
+  `screen->fence_finish(screen, pipe, fence, timeout)` with the GL timeout.
+- Zink `fence_finish` (zink_fence.c) calls `fence_wait()`, which may first
+  wait on `bs->flush_completed` (threaded submit) and `tc_fence_finish`
+  (threaded context), then calls `zink_screen_timeline_wait(screen, batch_id, timeout)`.
+- `zink_screen_timeline_wait` (zink_screen.c) calls `vkWaitSemaphores(dev, &wi, timeout)`.
+- RADV implements `vkWaitSemaphores` via `orbis_sync_wait`, which uses the
+  provided timeout as an absolute deadline (`os_time_get_absolute_timeout`).
+
+Timeout propagation caveats:
+- The GL timeout is passed through, but intermediate waits (threaded submit
+  flush_completed, threaded context fence) consume time before the final
+  RADV wait. Those waits use the same absolute deadline or the original
+  duration; the final RADV wait may therefore extend the total beyond the
+  requested GL timeout. The end-to-end wait is not strictly bounded by the
+  GL timeout alone.
+- `ORBIS_WAIT_CAP_NS` (5 s) applies to fence command-buffer slot waits, not
+  to the sync wait. It is not the effective upper bound for `glClientWaitSync`.
+- The effective upper bound is the GL timeout plus any intermediate wait time.
+- `orbis_sync_wait` can return `GL_TIMEOUT_EXPIRED` correctly when the
+  deadline passes without the label reaching the ticket.
+- `glFinish` blocks indefinitely (no timeout parameter) and should not be
+  used for bounded diagnostics.
+
+Conclusion: `glClientWaitSync` is supported and uses a propagated timeout,
+but the end-to-end wait is not strictly bounded by the GL timeout due to
+intermediate waits. A five-second diagnostic timeout is enforceable only
+approximately.
 
 ### 17b.3 Proposed bounded sequence
 
@@ -892,7 +917,11 @@ still needed for GPU-completion verification.
   `os_time_get_absolute_timeout` for conversion.
 - `glFinish` blocks indefinitely; prefer `glClientWaitSync` with a finite
   timeout for diagnostics.
+- The end-to-end wait of `glClientWaitSync` is not strictly bounded by the GL
+  timeout (see 17b.2). Use a timeout shorter than the desired maximum.
 - These APIs are source-verified, not hardware-verified on 6.72.
+- The diagnostic must not read RADV's private `orbis_fence_label`; it must use
+  `glClientWaitSync` and related public OpenGL APIs only.
 
 ## 18. VideoOut ownership and recovery design for Stage E
 
@@ -924,9 +953,12 @@ swapchain appears. Therefore the CPU VideoOut handle can remain open during:
 - `eglCreateWindowSurface`
 
 The earliest operation that requires releasing the CPU VideoOut handle is
-swapchain creation, which happens at the first `eglSwapBuffers` (or surface
-make-current with a window surface that triggers swapchain creation). At that
-point wsi_orbis calls `sceVideoOutOpen`.
+swapchain creation, which happens at the first `eglSwapBuffers`. Source
+inspection of kopper shows swapchain creation occurs in the present path
+(`kopperSwapBuffersWithDamage` → `dri_flush` → WSI present), not in
+`eglMakeCurrent` or surface creation. Therefore `eglMakeCurrent` does not
+trigger `wsi_orbis_scanout_create`. At the first present, wsi_orbis calls
+`sceVideoOutOpen`.
 
 Corrected sequence for Stage E:
 
@@ -959,15 +991,17 @@ Corrected sequence for Stage E:
 - If the application wants CPU diagnostics after Mesa init, it must use a
   separate VideoOut handle (if available) or re-init after Mesa shutdown.
 
-### 18.5 Recovery design
+### 18.5 Recovery design (corrected)
 
-- **Checkpoint 1-5 (pre-EGL)**: CPU screen active. On failure, keep screen
-  visible for 90 seconds, then exit.
-- **Checkpoint 6-12 (EGL init)**: Close CPU VideoOut before EGL init. On
-  failure, attempt to re-open VideoOut for CPU error display. If re-open fails,
-  log to /dev/klog and idle.
-- **Checkpoint 13-23 (post-EGL)**: Mesa owns display. On failure, log to
-  /dev/klog and idle. CPU screen cannot be restored without shutting down Mesa.
+- **Checkpoint 1-12 (pre-swapchain)**: CPU VideoOut stays open through EGL
+  initialization and window-surface creation. On failure, report on the CPU
+  screen and keep it visible for 90 seconds.
+- **Checkpoint 13-22 (pre-present and present)**: CPU VideoOut must be released
+  before the first `eglSwapBuffers` (the operation that triggers swapchain
+  creation in `wsi_orbis_scanout_create`). On failure before release, report on
+  the CPU screen. On failure after release, use the recovery sequence in 18.6.
+- **Checkpoint 23 (multi-frame)**: Mesa owns display. On failure, attempt
+  recovery (18.6); if recovery fails, log to /dev/klog and idle.
 
 ### 18.6 Post-EGL failure recovery
 
@@ -1012,7 +1046,7 @@ GPU and displayed. The following separate checkpoints are required:
 | Checkpoint | What it proves | How to verify |
 |---|---|---|
 | Command acceptance | The GL call was accepted by the driver | Return value / no GL error |
-| GPU completion | The GPU finished executing the commands | Fence label reached ticket value |
+| GPU completion | The GPU finished executing the commands | `glClientWaitSync` returns `GL_ALREADY_SIGNALED` or `GL_CONDITION_SATISFIED` |
 | Frame presentation | The frame was submitted to the display | `eglSwapBuffers` returned EGL_TRUE |
 | Visible output | A frame appeared on the TV | User observation (or flip status) |
 
@@ -1020,14 +1054,14 @@ Additional required checks:
 - `glGetError()` after each GL call.
 - `glGetShaderiv(GL_COMPILE_STATUS)` after shader compilation.
 - `glGetProgramiv(GL_LINK_STATUS)` after program linking.
-- Fence label comparison after draw (not just `glDrawArrays` return).
+- `glClientWaitSync` with a finite timeout after draw (not just `glDrawArrays` return).
 - `eglSwapBuffers` return value.
 - Flip status via `sceVideoOutGetFlipStatus` (if accessible) or user observation.
 
 Bounded synchronization strategy:
 - All waits must have a timeout (5 seconds maximum).
 - Use `sceKernelGetProcessTimeCounter` for timing (as Stage D does).
-- No infinite loops. On timeout, report the label value and exit.
+- No infinite loops. On timeout, report the GL sync status and exit.
 
 ## 20. Audit of technical claims in the document
 
@@ -1062,9 +1096,19 @@ Bounded synchronization strategy:
 7. **"Successful draw call proves GPU rendering"** (section 12.2):
    The checkpoint table described GL calls as success criteria without
    distinguishing command acceptance from GPU completion. Corrected in section 19.
+   GPU completion must be verified via public GL sync APIs, not private RADV
+   fence labels.
 
-8. **Commit hash** (section 16): Corrected to show both `341102f` (introduction)
-   and `147aad3` (HEAD).
+8. **Commit hash** (section 16): Corrected to show historical revisions
+   `341102f`, `147aad3...`, `9fa3144...`, `0ef0ff1...`.
+
+9. **"VideoOut must close before EGL init"** (sections 18.3, 18.5):
+   Corrected: CPU VideoOut can remain open through EGL init and surface
+   creation; release is required only before the first `eglSwapBuffers`.
+
+10. **"glClientWaitSync timeout is strictly bounded"** (section 17b):
+    Corrected: the end-to-end wait is not strictly bounded by the GL timeout
+    due to intermediate waits in Zink. Documented the propagation path.
 
 ### 20.2 Claims that remain valid
 
@@ -1095,7 +1139,9 @@ Bounded synchronization strategy:
 - Branch: `freebuff/75ba26ef615539573c3c7a6d`
 - Original document introduction: `341102f`.
 - Previous major documentation revision: `147aad309a4acb259c305917c805be51d534a54d`.
-- Latest audit revision: `9fa3144a91b47318bca3f6f72f2969148ee41176`.
+- Audit revision 1: `9fa3144a91b47318bca3f6f72f2969148ee41176`.
+- Audit revision 2: `0ef0ff1e892c517f4f76e29e69cd815f0540b761`.
+- This document is the working copy; its commit is created by this update.
 - Current HEAD is not recorded here; it changes with each commit.
 
 ### 2. Exact RADV synchronization implementation
@@ -1127,10 +1173,12 @@ is unverified for both. Cannot conclude RADV is immune.
 
 ### 5. VideoOut ownership findings
 
-- wsi_orbis opens its own VideoOut handle internally.
+- wsi_orbis opens its own VideoOut handle internally, in wsi_orbis_scanout_create,
+  when the swapchain is created.
 - CPU diagnostics and Mesa presentation cannot share the same handle.
-- Safe transition: close CPU VideoOut before EGL init; re-open only on failure
-  before EGL init; after EGL init, log to /dev/klog only.
+- CPU VideoOut can remain open through EGL init and window-surface creation.
+- The handle must be released before the first eglSwapBuffers (swapchain creation).
+- Whether two simultaneous handles are allowed on 6.72 is unverified.
 - See section 18 for full design.
 
 ### 6. All material corrections to the document

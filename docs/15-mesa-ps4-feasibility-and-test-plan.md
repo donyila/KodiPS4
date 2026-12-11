@@ -661,7 +661,7 @@ Yes, with caveats:
 
 ### Commit hash
 
-To be filled after commit.
+- `341102f` (docs/15-mesa-ps4-feasibility-and-test-plan.md).
 
 ### Build and packaging validation
 

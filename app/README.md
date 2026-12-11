@@ -313,6 +313,40 @@ is on its own line, with the prefix `[1]` to `[4]`, and the same four lines are
 drawn on the checkpoint screen.
 The step code stores the EGL error instead of our own `1`.
 
+### Step 1: Piglet memory diagnostics and candidate list (v0.4.0)
+
+Source of all values: the Ship of Harkinian PS4 port, `Ps4Platform.cpp`
+(branch `ps4`), functions `LogMemory()` and `InitGraphics()` and the table
+`kPigletCandidates`. Nothing else changed: the package metadata, the PAID
+value, the CPU framebuffer, the EGL calls and the checkpoints are as before.
+
+Memory is logged three times, in MiB: total direct memory, the largest free
+direct block and the free flexible memory. The two functions in
+`orbis/libkernel.h` declare their out parameters by value
+(`int32_t sceKernelAvailableDirectMemorySize(off_t, off_t, size_t, off_t, size_t)`),
+so the code casts them to the real signatures, as the reference does.
+
+Six memory configurations are tried in order, and `eglGetDisplay` decides each
+one. A candidate is skipped when the reference says it needs a free direct
+block larger than the one we have.
+
+| # | System | Video | Flexible | Draw cmd | Lcue | Needs free direct |
+|---|---|---|---|---|---|---|
+| 1 | 128 MiB | 512 MiB | 236 MiB | 4 MiB | 4 MiB | 700 MiB |
+| 2 | 128 MiB | 512 MiB | 208 MiB | 4 MiB | 4 MiB | 700 MiB |
+| 3 | 128 MiB | 512 MiB | 208 MiB | 1 MiB | 1 MiB | 700 MiB |
+| 4 | 64 MiB | 128 MiB | 208 MiB | 1 MiB | 1 MiB | none |
+| 5 | 64 MiB | 128 MiB | 176 MiB | 1 MiB | 1 MiB | none |
+| 6 | 64 MiB | 128 MiB | 64 MiB | 1 MiB | 1 MiB | none |
+
+`flags`, `processOrder`, `dbgPosCmd_0x40`, `dbgPosCmd_0x44` and `unk_0x5C`
+keep the reference values. The screen shows one line per candidate with its
+values, the result, the EGL error and the free direct block.
+
+Result on the console: **not tested yet**. Nothing in this build is known to
+run on hardware. The next step is to install it and read the memory lines and
+the candidate lines.
+
 ### Controlled metadata test (next steps, one change at a time)
 
 The order below keeps a working, visible application at every step. Build a

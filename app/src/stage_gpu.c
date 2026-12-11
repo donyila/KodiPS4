@@ -54,7 +54,7 @@
 #include "font8x8.h"
 
 #define APP_NAME        "KodiPS4 GPU Test"
-#define APP_VERSION     "0.3.0"
+#define APP_VERSION     "0.4.0"
 #define APP_BUILD_DATE  __DATE__ " " __TIME__
 
 #ifndef APP_CONTENT_ID
@@ -261,6 +261,94 @@ static const char *egl_error_name(int32_t error)
     }
 }
 
+/*
+ * Memory diagnostics.
+ *
+ * The OpenOrbis prototypes of the two "available memory" functions declare
+ * the out parameters by value:
+ *
+ *   orbis/libkernel.h:53  int32_t sceKernelAvailableDirectMemorySize(off_t, off_t, size_t, off_t, size_t);
+ *   orbis/libkernel.h:55  int32_t sceKernelAvailableFlexibleMemorySize(size_t);
+ *
+ * The real functions take pointers, so the calls below cast the address to the
+ * correct signature. The same casts are used by the reference port (Ship of
+ * Harkinian, Ps4Platform.cpp, LogMemory()).
+ *
+ * sceKernelAvailableDirectMemorySize reports the largest free block in the
+ * given address range, not the sum of all free blocks. The log says so.
+ * These calls allocate nothing.
+ */
+typedef int32_t (*AvailableDirectMemoryFn)(off_t, off_t, size_t, off_t *, size_t *);
+typedef int32_t (*AvailableFlexibleMemoryFn)(size_t *);
+
+#define MIB(bytes)   ((unsigned)((size_t)(bytes) / (1024u * 1024u)))
+
+static size_t largest_free_direct_block(void)
+{
+    off_t  physical_address = 0;
+    size_t block_size = 0;
+
+    ((AvailableDirectMemoryFn)(void *)sceKernelAvailableDirectMemorySize)(
+        0, (off_t)sceKernelGetDirectMemorySize(), 0, &physical_address, &block_size);
+
+    return block_size;
+}
+
+static size_t free_flexible_memory(void)
+{
+    size_t flexible = 0;
+
+    ((AvailableFlexibleMemoryFn)(void *)sceKernelAvailableFlexibleMemorySize)(&flexible);
+
+    return flexible;
+}
+
+static void log_memory(const char *when)
+{
+    size_t total = sceKernelGetDirectMemorySize();
+    size_t block = largest_free_direct_block();
+    size_t flexible = free_flexible_memory();
+
+    log_msg("stage-gpu: memory %s: direct total %u MiB, largest free direct block %u MiB, "
+            "free flexible %u MiB (1 MiB = 1048576 bytes)",
+            when, MIB(total), MIB(block), MIB(flexible));
+}
+
+/* One Piglet memory configuration, as used by the reference port. */
+typedef struct {
+    uint32_t system_mb;       /* system shared memory         */
+    uint32_t video_mb;        /* video shared memory          */
+    uint32_t flexible_mb;     /* max mapped flexible memory   */
+    uint32_t draw_mb;         /* draw command buffer          */
+    uint32_t lcue_mb;         /* lcue resource buffer         */
+    uint32_t need_direct_mb;  /* largest free direct block needed, 0 = no check */
+} PigletCandidate;
+
+#define PGL_CANDIDATES   6
+
+/* One result per candidate, for the screen and the log. */
+#define ATTEMPT_NOT_TRIED       0
+#define ATTEMPT_SKIPPED         1
+#define ATTEMPT_CONFIG_REJECTED 2
+#define ATTEMPT_DISPLAY_FAILED  3
+#define ATTEMPT_OK              4
+
+typedef struct {
+    uint32_t system_mb;
+    uint32_t video_mb;
+    uint32_t flexible_mb;
+    uint32_t draw_mb;
+    uint32_t lcue_mb;
+    uint32_t free_direct_mb;
+    int      state;
+    int32_t  config_rc;
+    int32_t  egl_error;
+} PigletAttempt;
+
+static PigletAttempt g_attempt[PGL_CANDIDATES];
+static int           g_attempt_count = 0;
+static int           g_pgl_all_failed = 0;
+
 static uint64_t   g_scene_frames = 0;
 static double     g_scene_seconds = 0.0;
 static double     g_scene_fps = 0.0;
@@ -387,6 +475,37 @@ static void draw_checkpoints(uint32_t *fb, uint64_t frame, int final)
                       2, COL_BUSY);
             y += 28;
         }
+    }
+
+    /* One line per Piglet memory candidate: the values, the result and the
+     * largest free direct block seen before the attempt. */
+    for (i = 0; i < g_attempt_count && !final; i++) {
+        const char *result;
+        uint32_t   colour;
+
+        switch (g_attempt[i].state) {
+        case ATTEMPT_SKIPPED:         result = "SKIPPED";        colour = COL_DIM;  break;
+        case ATTEMPT_CONFIG_REJECTED: result = "CONFIG REFUSED"; colour = COL_BAD;  break;
+        case ATTEMPT_DISPLAY_FAILED:  result = "EGL NO DISPLAY"; colour = COL_BAD;  break;
+        case ATTEMPT_OK:              result = "EGL DISPLAY OK"; colour = COL_GOOD; break;
+        default:                      result = "not tried";      colour = COL_DIM;  break;
+        }
+
+        snprintf(line, sizeof(line), "C%d %u/%u/%u +%u/%u MiB  %-15s  egl=0x%04X  free=%u MiB",
+                 i + 1,
+                 (unsigned)g_attempt[i].system_mb, (unsigned)g_attempt[i].video_mb,
+                 (unsigned)g_attempt[i].flexible_mb, (unsigned)g_attempt[i].draw_mb,
+                 (unsigned)g_attempt[i].lcue_mb, result,
+                 (unsigned)g_attempt[i].egl_error,
+                 (unsigned)g_attempt[i].free_direct_mb);
+        draw_text(fb, 60, y, line, 2, colour);
+        y += 28;
+    }
+
+    if (g_pgl_all_failed && !final) {
+        draw_text(fb, 60, y, "All 6 Piglet configurations failed. Read the [PIG] lines in /dev/klog.",
+                  2, COL_BAD);
+        y += 28;
     }
 
     if (final) {
@@ -818,6 +937,11 @@ static int gpu_init(void)
     EGLint egl_error = EGL_SUCCESS;
     int32_t mstart = 0;
     int index;
+    int cfg_index;
+    int egl_index;
+    int config_accepted = 0;
+    int32_t config_rc = 0;
+    int i;
 
     const EGLint attribs[] = {
         EGL_RED_SIZE, 8,
@@ -856,96 +980,187 @@ static int gpu_init(void)
     if (rc < 0)
         return 0;
 
-    /* 2. Piglet configuration. The values come from the OpenOrbis sample. */
-    memset(&g_config, 0, sizeof(g_config));
-    g_config.size = sizeof(g_config);
-    g_config.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
-    g_config.processOrder = 1;
-    g_config.systemSharedMemorySize = 250u * 1024u * 1024u;
-    g_config.videoSharedMemorySize = 512u * 1024u * 1024u;
-    g_config.maxMappedFlexibleMemory = 170u * 1024u * 1024u;
-    g_config.drawCommandBufferSize = 1u * 1024u * 1024u;
-    g_config.lcueResourceBufferSize = 1u * 1024u * 1024u;
-    g_config.dbgPosCmd_0x40 = FRAME_WIDTH;
-    g_config.dbgPosCmd_0x44 = FRAME_HEIGHT;
-    g_config.unk_0x5C = 2;
-
-    log_msg("stage-gpu: config flags=0x%08X system=%u MB video=%u MB flexible=%u MB",
-            (unsigned)g_config.flags,
-            (unsigned)(g_config.systemSharedMemorySize / (1024u * 1024u)),
-            (unsigned)(g_config.videoSharedMemorySize / (1024u * 1024u)),
-            (unsigned)(g_config.maxMappedFlexibleMemory / (1024u * 1024u)));
-
-    index = ck_begin("Piglet configuration");
-    rc = scePigletSetConfigurationVSH(&g_config) ? 1 : 0;
-    ck_end(index, rc == 1, rc);
-    if (rc != 1)
-        return 0;
-
-    g_window.uID = 0;
-    g_window.uWidth = FRAME_WIDTH;
-    g_window.uHeight = FRAME_HEIGHT;
-
-    /* 3. EGL display.
+    /* 2. Piglet memory configuration.
      *
-     * eglGetDisplay takes an EGLNativeDisplayType. On Piglet that type is
-     * "int" (see EGL/eglplatform.h, __PIGLET__, set by orbis/Pigletv2VSH.h),
-     * EGL_DEFAULT_DISPLAY is (int)0, EGLDisplay is a "void *" and
-     * EGL_NO_DISPLAY is NULL. A return of NULL means "no display"; it is not
-     * an error number.
+     * The memory sizes that Piglet asks for decide whether it can start.
+     * scePigletSetConfigurationVSH accepts almost any value and fails later,
+     * inside eglGetDisplay, so the EGL display is the test of a candidate.
      *
-     * The four values are printed one per line, and the error is read before
-     * any other EGL call, so nothing can consume it first.
+     * The list, the order and the "needs a free direct block" values come
+     * from the Ship of Harkinian PS4 port:
+     *   alechurri/libultraship, branch ps4, src/ship/port/ps4/Ps4Platform.cpp,
+     *   kPigletCandidates (six entries) and InitGraphics().
+     *
+     * Candidate fields:
+     *   system shared MiB, video shared MiB, flexible MiB,
+     *   draw command buffer MiB, lcue resource buffer MiB,
+     *   largest free direct block needed in MiB (0 = no check).
      */
+    static const PigletCandidate candidates[PGL_CANDIDATES] = {
+        { 128u, 512u, 236u, 4u, 4u, 700u },
+        { 128u, 512u, 208u, 4u, 4u, 700u },
+        { 128u, 512u, 208u, 1u, 1u, 700u },
+        {  64u, 128u, 208u, 1u, 1u,   0u },
+        {  64u, 128u, 176u, 1u, 1u,   0u },
+        {  64u, 128u,  64u, 1u, 1u,   0u },
+    };
+
+    log_memory("before the Piglet configuration");
+
     log_msg("stage-gpu: EGL type sizes: EGLNativeDisplayType %u bytes, "
             "EGLDisplay %u bytes, EGLint %u bytes",
             (unsigned)sizeof(EGLNativeDisplayType),
             (unsigned)sizeof(EGLDisplay),
             (unsigned)sizeof(EGLint));
 
-    index = ck_begin("EGL display");
+    cfg_index = ck_begin("Piglet configuration");
+    egl_index = ck_begin("EGL display");
+
 
     g_egl_arg = (int32_t)EGL_DEFAULT_DISPLAY;
 
-    g_egl_error_before = (int32_t)eglGetError();  /* clear any earlier error */
+    for (i = 0; i < PGL_CANDIDATES; i++) {
+        const PigletCandidate *cand = &candidates[i];
+        PigletAttempt         *att = &g_attempt[i];
+        size_t                 block;
 
-    log_msg("stage-gpu: calling eglGetDisplay(%d)", (int)g_egl_arg);
+        memset(att, 0, sizeof(*att));
+        att->system_mb   = cand->system_mb;
+        att->video_mb    = cand->video_mb;
+        att->flexible_mb = cand->flexible_mb;
+        att->draw_mb     = cand->draw_mb;
+        att->lcue_mb     = cand->lcue_mb;
+        att->state       = ATTEMPT_NOT_TRIED;
+        g_attempt_count  = i + 1;
 
-    g_display = eglGetDisplay((EGLNativeDisplayType)g_egl_arg);
-    egl_error = (EGLint)eglGetError();   /* immediate: no EGL call in between */
+        block = largest_free_direct_block();
+        att->free_direct_mb = (uint32_t)MIB(block);
 
-    g_egl_return = (uintptr_t)g_display;
-    g_egl_no_display = (uintptr_t)EGL_NO_DISPLAY;
-    g_egl_error = (int32_t)egl_error;
-    g_egl_checked = 1;
+        /* A candidate that needs more direct memory than one free block
+         * cannot work, so do not disturb Piglet with it. */
+        if (cand->need_direct_mb != 0 &&
+            block < ((size_t)cand->need_direct_mb << 20)) {
+            att->state = ATTEMPT_SKIPPED;
+            log_msg("stage-gpu: candidate %d of %d SKIPPED: it needs a free direct block of "
+                    "%u MiB, the largest free block is %u MiB",
+                    i + 1, PGL_CANDIDATES, (unsigned)cand->need_direct_mb, MIB(block));
+            snprintf(g_last_line, sizeof(g_last_line), "candidate %d skipped: needs %u MiB free",
+                     i + 1, (unsigned)cand->need_direct_mb);
+            screen_update();
+            continue;
+        }
 
-    log_msg("stage-gpu: [1] native display argument : %d (0x%08X)",
-            (int)g_egl_arg, (unsigned)g_egl_arg);
-    log_msg("stage-gpu: [2] eglGetDisplay returned : 0x%016llX",
-            (unsigned long long)g_egl_return);
-    log_msg("stage-gpu: [3] EGL_NO_DISPLAY           : 0x%016llX",
-            (unsigned long long)g_egl_no_display);
-    log_msg("stage-gpu: [4] eglGetError (immediate)  : 0x%04X %s",
-            (unsigned)g_egl_error, egl_error_name(g_egl_error));
-    log_msg("stage-gpu: eglGetError before the call: 0x%04X %s",
-            (unsigned)g_egl_error_before, egl_error_name(g_egl_error_before));
+        memset(&g_config, 0, sizeof(g_config));
+        g_config.size = sizeof(g_config);
+        g_config.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT |
+                         ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY | 0x60;
+        g_config.processOrder = 1;
+        g_config.systemSharedMemorySize = (uint64_t)cand->system_mb << 20;
+        g_config.videoSharedMemorySize = (uint64_t)cand->video_mb << 20;
+        g_config.maxMappedFlexibleMemory = (uint64_t)cand->flexible_mb << 20;
+        g_config.drawCommandBufferSize = cand->draw_mb << 20;
+        g_config.lcueResourceBufferSize = cand->lcue_mb << 20;
+        g_config.dbgPosCmd_0x40 = FRAME_WIDTH;
+        g_config.dbgPosCmd_0x44 = FRAME_HEIGHT;
+        g_config.dbgPosCmd_0x48 = 0;
+        g_config.dbgPosCmd_0x4C = 0;
+        g_config.unk_0x5C = 2;
+
+        snprintf(g_last_line, sizeof(g_last_line), "trying Piglet candidate %d of %d",
+                 i + 1, PGL_CANDIDATES);
+
+        log_msg("stage-gpu: candidate %d of %d: flags=0x%08X system=%u MiB video=%u MiB "
+                "flexible=%u MiB draw=%u MiB lcue=%u MiB, largest free direct block %u MiB",
+                i + 1, PGL_CANDIDATES, (unsigned)g_config.flags,
+                (unsigned)cand->system_mb, (unsigned)cand->video_mb,
+                (unsigned)cand->flexible_mb, (unsigned)cand->draw_mb,
+                (unsigned)cand->lcue_mb, MIB(block));
+        screen_update();
+
+        rc = scePigletSetConfigurationVSH(&g_config) ? 1 : 0;
+        att->config_rc = rc;
+        log_msg("stage-gpu: candidate %d scePigletSetConfigurationVSH -> %s (return %d)",
+                i + 1, rc == 1 ? "accepted" : "REFUSED", rc);
+
+        if (rc != 1) {
+            att->state = ATTEMPT_CONFIG_REJECTED;
+            log_memory("after the refused configuration");
+            screen_update();
+            continue;
+        }
+        config_accepted = 1;
+        config_rc = rc;
+
+        /* 3. EGL display for this configuration.
+         *
+         * eglGetDisplay takes an EGLNativeDisplayType. On Piglet that type is
+         * "int" (see EGL/eglplatform.h, __PIGLET__, set by orbis/Pigletv2VSH.h),
+         * EGL_DEFAULT_DISPLAY is (int)0, EGLDisplay is a "void *" and
+         * EGL_NO_DISPLAY is NULL. A return of NULL means "no display"; it is not
+         * an error number.
+         *
+         * The four values are printed one per line, and the error is read before
+         * any other EGL call, so nothing can consume it first.
+         */
+        g_egl_error_before = (int32_t)eglGetError();  /* clear any earlier error */
+
+        log_msg("stage-gpu: calling eglGetDisplay(%d) for candidate %d",
+                (int)g_egl_arg, i + 1);
+
+        g_display = eglGetDisplay((EGLNativeDisplayType)g_egl_arg);
+        egl_error = (EGLint)eglGetError();   /* immediate: no EGL call in between */
+
+        g_egl_return = (uintptr_t)g_display;
+        g_egl_no_display = (uintptr_t)EGL_NO_DISPLAY;
+        g_egl_error = (int32_t)egl_error;
+        g_egl_checked = 1;
+        att->egl_error = (int32_t)egl_error;
+
+        log_msg("stage-gpu: [1] native display argument : %d (0x%08X)",
+                (int)g_egl_arg, (unsigned)g_egl_arg);
+        log_msg("stage-gpu: [2] eglGetDisplay returned : 0x%016llX",
+                (unsigned long long)g_egl_return);
+        log_msg("stage-gpu: [3] EGL_NO_DISPLAY           : 0x%016llX",
+                (unsigned long long)g_egl_no_display);
+        log_msg("stage-gpu: [4] eglGetError (immediate)  : 0x%04X %s",
+                (unsigned)g_egl_error, egl_error_name(g_egl_error));
+        log_msg("stage-gpu: eglGetError before the call: 0x%04X %s",
+                (unsigned)g_egl_error_before, egl_error_name(g_egl_error_before));
+
+        if (g_display == EGL_NO_DISPLAY) {
+            att->state = ATTEMPT_DISPLAY_FAILED;
+            log_msg("stage-gpu: candidate %d gave no EGL display; trying the next one", i + 1);
+            log_memory("after the failed candidate");
+            screen_update();
+            continue;
+        }
+
+        att->state = ATTEMPT_OK;
+        log_msg("stage-gpu: candidate %d of %d gave an EGL display: 0x%016llX",
+                i + 1, PGL_CANDIDATES, (unsigned long long)g_egl_return);
+        log_memory("after the successful candidate");
+        break;
+    }
+
+    ck_end(cfg_index, config_accepted, config_rc);
+    ck_end(egl_index, g_display != EGL_NO_DISPLAY, g_egl_error);
 
     if (g_display == EGL_NO_DISPLAY) {
         g_egl_fail = 1;
-        ck_end(index, 0, (int32_t)egl_error);
+        g_pgl_all_failed = 1;
 
-        if (egl_error == EGL_SUCCESS) {
+        if (g_egl_error == EGL_SUCCESS && config_accepted) {
             log_msg("stage-gpu: eglGetDisplay returned EGL_NO_DISPLAY and set NO EGL error "
                     "(0x3000 is EGL_SUCCESS). So 0x3000 did not cause the failure: Piglet "
                     "refused the display before it reported an EGL error.");
         }
 
-        log_msg("stage-gpu: no EGL display. The module loaded and the configuration "
-                "was accepted, so the failure is inside Piglet library start. Read the "
-                "\"[PIG]\" lines in /dev/klog with this report screen shown.");
+        log_msg("stage-gpu: no EGL display with any of the %d Piglet configurations. "
+                "The failure is inside Piglet library start. Read the \"[PIG]\" lines "
+                "in /dev/klog with this report screen shown.", PGL_CANDIDATES);
+        screen_update();
         return 0;
     }
-    ck_end(index, 1, 0);
 
     index = ck_begin("eglInitialize");
     rc = eglInitialize(g_display, &major, &minor) ? 0 : (int32_t)eglGetError();

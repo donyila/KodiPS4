@@ -208,6 +208,7 @@ static void video_push_frame(int64_t frame_id)
 #define CK_RUNNING  1
 #define CK_OK       2
 #define CK_FAIL     3
+#define CK_SKIP     4
 
 typedef struct {
     char    name[40];
@@ -387,6 +388,22 @@ static void ck_end(int index, int ok, int32_t rc)
     screen_update();
 }
 
+static void ck_skip(int index, int32_t rc)
+{
+    if (index < 0 || index >= g_ck_count)
+        return;
+
+    g_ck[index].state = CK_SKIP;
+    g_ck[index].rc = rc;
+
+    snprintf(g_last_line, sizeof(g_last_line), "%s SKIP rc=0x%08X",
+             g_ck[index].name, (unsigned)rc);
+    log_msg("stage-gpu: %-30s SKIP rc=0x%08X",
+            g_ck[index].name, (unsigned)rc);
+
+    screen_update();
+}
+
 /* ------------------------------------------------------------------ */
 /* Checkpoint screen                                                   */
 /* ------------------------------------------------------------------ */
@@ -397,6 +414,7 @@ static const char *state_text(int state)
     case CK_OK:      return "OK  ";
     case CK_FAIL:    return "FAIL";
     case CK_RUNNING: return "....";
+    case CK_SKIP:    return "SKIP";
     default:         return "    ";
     }
 }
@@ -407,6 +425,7 @@ static uint32_t state_colour(int state)
     case CK_OK:      return COL_GOOD;
     case CK_FAIL:    return COL_BAD;
     case CK_RUNNING: return COL_BUSY;
+    case CK_SKIP:    return COL_DIM;
     default:         return COL_DIM;
     }
 }
@@ -738,6 +757,8 @@ static GLint         g_attr_pos = -1;
 static GLint         g_attr_color = -1;
 static int           g_shaders_ready = 0;
 static int           g_first_frame = 1;
+static GLenum        g_triangle_draw_error = GL_NO_ERROR;
+static int           g_triangle_drawn = 0;
 
 static EGLDisplay    g_display = EGL_NO_DISPLAY;
 static EGLSurface    g_surface = EGL_NO_SURFACE;
@@ -875,6 +896,8 @@ static void gpu_render_frame(uint64_t frame, double seconds, double fps)
     glClear(GL_COLOR_BUFFER_BIT);
 
     /* One large centered triangle, three vertex colours interpolated. */
+    g_triangle_drawn = 0;
+    g_triangle_draw_error = GL_NO_ERROR;
     if (g_shaders_ready && g_program != 0) {
         glUseProgram(g_program);
         glVertexAttribPointer((GLuint)g_attr_pos, 2, GL_FLOAT, GL_FALSE,
@@ -884,6 +907,9 @@ static void gpu_render_frame(uint64_t frame, double seconds, double fps)
                               5 * (GLsizei)sizeof(GLfloat), verts + 2);
         glEnableVertexAttribArray((GLuint)g_attr_color);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        /* Check the draw submission now, before any later clear changes GL state. */
+        g_triangle_draw_error = glGetError();
+        g_triangle_drawn = 1;
         glDisableVertexAttribArray((GLuint)g_attr_pos);
         glDisableVertexAttribArray((GLuint)g_attr_color);
         glUseProgram(0);
@@ -1176,19 +1202,30 @@ static int gpu_init(void)
         }
     }
 
-    /* 1c. Patch Piglet so it knows the shader compiler is present.
+    /* 1c. Piglet shader-compiler patch: DISABLED on purpose.
      *
-     * SDL-PS4 patches the Piglet module in memory (offsets verified for the
-     * 4.74 devkit Piglet). Without this, glCompileShader fails even when
-     * Shacc is loaded. Best effort: if patching fails we continue and let
-     * the shader compile checkpoint report the result. */
+     * The SDL-PS4 (PacBrew/SDL) patch uses hardcoded offsets (0x5451F,
+     * 0xB2DEC..0xB2E24) and its own source says:
+     *   "XXX: patches below are given for Piglet module from 4.74 Devkit PUP"
+     * These offsets are NOT verified for the retail Piglet module on firmware
+     * 6.72. Applying them to an unverified module could write to the wrong
+     * memory and crash or corrupt the process, so NO memory write is done here.
+     *
+     * A safe, supported alternative would be to load a matched Piglet + Shacc
+     * pair from /data/self/system/common/lib (as libultraship does) and let
+     * Piglet use its built-in compiler. On a stock retail 6.72 Piglet the
+     * runtime compiler is absent, so glCompileShader may fail; that outcome
+     * is reported by the shader checkpoints and is not a crash.
+     *
+     * The block below only LOCATES the Piglet module and logs its segment
+     * layout for diagnostics. It performs no writes. */
     {
         OrbisKernelModule handles[256];
         size_t num_modules = 0;
         OrbisKernelModuleInfo pinfo;
         int pidx;
-        int patched = 0;
         size_t ki;
+        int found = 0;
 
         memset(&pinfo, 0, sizeof(pinfo));
         pinfo.size = sizeof(pinfo);
@@ -1202,34 +1239,30 @@ static int gpu_init(void)
                 if (sceKernelGetModuleInfo(handles[ki], &tmp) == 0) {
                     if (strstr(tmp.name, "Pigletv2VSH") != NULL) {
                         pinfo = tmp;
+                        found = 1;
                         break;
                     }
                 }
             }
         }
 
-        if (pinfo.segmentCount > 0 && pinfo.segmentInfo[0].address != NULL) {
-            void *base = pinfo.segmentInfo[0].address;
-            size_t sz = pinfo.segmentInfo[0].size;
-            if (sceKernelMprotect(base, sz, ORBIS_KERNEL_PROT_CPU_ALL) == 0) {
-                uint8_t *b = (uint8_t *)base;
-                static const uint8_t p_set_eax_to_1[] =
-                    { 0x31, 0xC0, 0xFF, 0xC0, 0x90 };
-                memcpy(b + 0x5451F, p_set_eax_to_1, sizeof(p_set_eax_to_1));
-                b[0xB2DEC] = 0;
-                b[0xB2DED] = 0;
-                b[0xB2DEE] = 1;
-                b[0xB2E21] = 1;
-                *(int32_t *)(b + 0xB2E24) = g_shacc;
-                patched = 1;
-                log_msg("stage-gpu: Piglet patched, shacc handle %d", g_shacc);
-            } else {
-                log_msg("stage-gpu: sceKernelMprotect on Piglet failed");
+        if (found) {
+            log_msg("stage-gpu: Piglet module located: name=\"%s\" segments=%u",
+                    pinfo.name, (unsigned)pinfo.segmentCount);
+            for (ki = 0; ki < pinfo.segmentCount && ki < 8; ki++) {
+                log_msg("stage-gpu:   seg[%u] addr=0x%016llX size=0x%08lX prot=0x%08X",
+                        (unsigned)ki,
+                        (unsigned long long)(uintptr_t)pinfo.segmentInfo[ki].address,
+                        (unsigned long)pinfo.segmentInfo[ki].size,
+                        (unsigned)pinfo.segmentInfo[ki].prot);
             }
+            log_msg("stage-gpu: Piglet patch NOT applied: offsets unverified for FW 6.72; no memory writes");
         } else {
-            log_msg("stage-gpu: Piglet module base not found for patching");
+            log_msg("stage-gpu: Piglet module not found; patch not applied");
         }
-        ck_end(pidx, patched, patched ? 0 : -1);
+
+        /* Safety gate: never write. */
+        ck_skip(pidx, -2);
     }
 
     /* 2. Piglet memory configuration.
@@ -1560,14 +1593,24 @@ static void run_gpu_scene(void)
         seconds = (double)elapsed / 1000000.0;
 
         if (g_first_frame) {
+            int draw_ok;
             int didx = ck_begin("First GPU draw call");
             gpu_render_frame(frame, seconds, g_scene_fps);
-            ck_end(didx, 1, 0);
+            draw_ok = g_triangle_drawn && g_triangle_draw_error == GL_NO_ERROR;
+            if (!draw_ok) {
+                log_msg("stage-gpu: first draw not accepted: drawn=%d gl_error=0x%04X "
+                        "(shaders_ready=%d). A submitted draw is not proof of visible rendering.",
+                        g_triangle_drawn, (unsigned)g_triangle_draw_error, g_shaders_ready);
+            } else {
+                log_msg("stage-gpu: first draw submitted without GL error; visibility is not verified");
+            }
+            ck_end(didx, draw_ok, (int32_t)g_triangle_draw_error);
 
             int sidx = ck_begin("EGL buffer swap");
             if (!eglSwapBuffers(g_display, g_surface)) {
-                log_msg("stage-gpu: eglSwapBuffers failed: 0x%08X", (unsigned)eglGetError());
-                ck_end(sidx, 0, (int32_t)eglGetError());
+                int32_t serr = (int32_t)eglGetError();
+                log_msg("stage-gpu: eglSwapBuffers failed: 0x%08X", (unsigned)serr);
+                ck_end(sidx, 0, serr);
                 break;
             }
             ck_end(sidx, 1, 0);

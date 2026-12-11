@@ -42,7 +42,15 @@ GPU_CONTENT_ID := IV0000-KODI00003_00-KODIGPUTEST00001
 PROJECT      := kodi-ps4-native
 DIAG_PROJECT := kodi-ps4-stage-b
 GPU_PROJECT  := kodi-ps4-gpu-test
+
+# Stage D GNM test: native GNM triangle with precompiled PSBC shaders.
+GNM_TITLE      := KodiPS4 Stage D GNM Test
+GNM_TITLE_ID   := KODI00004
+GNM_CONTENT_ID := IV0000-KODI00004_00-KODIGNMTEST00001
+GNM_PROJECT    := kodi-ps4-gnm-test
+
 BUILD        := build
+GNM_BUILD     := $(BUILD)/gnm
 DIAG_BUILD   := $(BUILD)/stage-b
 GPU_BUILD    := $(BUILD)/gpu
 OBJ          := $(BUILD)/main.o
@@ -71,6 +79,21 @@ GPU_SFO      := $(GPU_BUILD)/sce_sys/param.sfo
 GPU_ICON     := $(GPU_BUILD)/sce_sys/icon0.png
 GPU_GP4      := $(GPU_BUILD)/pkg.gp4
 GPU_PKG      := $(GPU_BUILD)/$(GPU_CONTENT_ID).pkg
+
+GNM_OBJ      := $(GNM_BUILD)/stage_gnm.o
+GNM_SHARED_OBJS := $(GNM_BUILD)/displayctx.o $(GNM_BUILD)/memalloc.o $(GNM_BUILD)/misc.o $(GNM_BUILD)/u_fs.o $(GNM_BUILD)/u_utility.o
+GNM_ELF      := $(GNM_BUILD)/$(GNM_PROJECT).elf
+GNM_OELF     := $(GNM_BUILD)/$(GNM_PROJECT).oelf
+GNM_EBOOT    := $(GNM_BUILD)/eboot.bin
+GNM_SFO      := $(GNM_BUILD)/sce_sys/param.sfo
+GNM_ICON     := $(GNM_BUILD)/sce_sys/icon0.png
+GNM_GP4      := $(GNM_BUILD)/pkg.gp4
+GNM_PKG      := $(GNM_BUILD)/$(GNM_CONTENT_ID).pkg
+GNM_SUPPORT  := $(GNM_BUILD)/sce_module/libc.prx \
+               $(GNM_BUILD)/sce_module/libSceFios2.prx \
+               $(GNM_BUILD)/sce_sys/about/right.sprx
+GNM_ASSETS   := $(GNM_BUILD)/assets/misc/tri.vert.sb \
+                $(GNM_BUILD)/assets/misc/tri.frag.sb
 
 # The official Kodi icon lives at the root of the repository. It is read here
 # and never changed.
@@ -112,13 +135,15 @@ LDFLAGS      := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
 # PkgTool.Core is a .NET binary. It needs ICU or the invariant mode.
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT := 1
 
-.PHONY: all diag gpu verify clean check-toolchain
+.PHONY: all diag gpu gnm verify clean check-toolchain
 
 all: $(PKG)
 
 diag: $(DIAG_PKG)
 
 gpu: $(GPU_PKG)
+
+gnm: $(GNM_PKG)
 
 check-toolchain:
 	@test -n "$(TOOLCHAIN)" || { echo "OO_PS4_TOOLCHAIN is not set"; exit 1; }
@@ -135,7 +160,9 @@ check-toolchain:
 
 $(BUILD) $(BUILD)/sce_sys $(BUILD)/sce_sys/about $(BUILD)/sce_module \
 $(DIAG_BUILD) $(DIAG_BUILD)/sce_sys $(DIAG_BUILD)/sce_sys/about $(DIAG_BUILD)/sce_module \
-$(GPU_BUILD) $(GPU_BUILD)/sce_sys $(GPU_BUILD)/sce_sys/about $(GPU_BUILD)/sce_module:
+$(GPU_BUILD) $(GPU_BUILD)/sce_sys $(GPU_BUILD)/sce_sys/about $(GPU_BUILD)/sce_module \
+$(GNM_BUILD) $(GNM_BUILD)/sce_sys $(GNM_BUILD)/sce_sys/about $(GNM_BUILD)/sce_module \
+$(GNM_BUILD)/assets $(GNM_BUILD)/assets/misc $(GNM_BUILD)/u:
 	mkdir -p $@
 
 # Support modules are copied, not generated. They come with the toolchain.
@@ -160,6 +187,14 @@ $(GPU_BUILD)/sce_module/%.prx: $(SUPPORT_SRC)/sce_module/%.prx
 	cp $< $@
 
 $(GPU_BUILD)/sce_sys/about/right.sprx: $(SUPPORT_SRC)/sce_sys/about/right.sprx
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GNM_BUILD)/sce_module/%.prx: $(SUPPORT_SRC)/sce_module/%.prx
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(GNM_BUILD)/sce_sys/about/right.sprx: $(SUPPORT_SRC)/sce_sys/about/right.sprx
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -244,6 +279,12 @@ $(GPU_EBOOT): $(GPU_ELF) | $(GPU_BUILD)
 $(GPU_ICON): $(ICON) | $(GPU_BUILD)/sce_sys
 	cp $< $@
 
+$(GNM_ICON): $(ICON) | $(GNM_BUILD)/sce_sys
+	cp $< $@
+
+$(GNM_BUILD)/assets/misc/%.sb: assets/misc/%.sb | $(GNM_BUILD)/assets/misc
+	cp $< $@
+
 # Stage C metadata: ONE controlled change at a time.
 #
 # Proven on the console (launches and shows the CPU screen): APP_TYPE 1,
@@ -277,15 +318,71 @@ $(GPU_GP4): $(GPU_EBOOT) $(GPU_SFO) $(GPU_ICON) $(GPU_SUPPORT) | $(GPU_BUILD)
 $(GPU_PKG): $(GPU_GP4) | $(GPU_BUILD)
 	cd $(GPU_BUILD) && $(abspath $(BIN))/PkgTool.Core pkg_build pkg.gp4 .
 
-verify: $(PKG) $(DIAG_PKG) $(GPU_PKG)
+OPENGNM_PATH ?= /tmp/opengnm
+OPENGNM_LIB   := $(OPENGNM_PATH)/libopengnm.a
+GNM_LIBS      := -lc -lkernel -lSceGnmDriver -lSceVideoOut
+
+$(OPENGNM_LIB):
+	cp $(OPENGNM_PATH)/config.orbis.mak $(OPENGNM_PATH)/config.mak
+	$(MAKE) -C $(OPENGNM_PATH) lib
+
+$(GNM_BUILD)/u_fs.o: src/u/fs.c src/u/fs.h | $(GNM_BUILD)/u
+	$(CLANG) $(CFLAGS) -DUSE_OPENGNM -I$(OPENGNM_PATH)/include -Isrc -o $@ $<
+
+$(GNM_BUILD)/u_utility.o: src/u/utility.c src/u/utility.h src/u/vector.h | $(GNM_BUILD)/u
+	$(CLANG) $(CFLAGS) -DUSE_OPENGNM -I$(OPENGNM_PATH)/include -Isrc -o $@ $<
+
+$(GNM_BUILD)/displayctx.o: src/displayctx.c src/displayctx.h | $(GNM_BUILD)
+	$(CLANG) $(CFLAGS) -DUSE_OPENGNM -I$(OPENGNM_PATH)/include -Isrc -o $@ $<
+
+$(GNM_BUILD)/memalloc.o: src/memalloc.c src/memalloc.h | $(GNM_BUILD)
+	$(CLANG) $(CFLAGS) -DUSE_OPENGNM -I$(OPENGNM_PATH)/include -Isrc -o $@ $<
+
+$(GNM_BUILD)/misc.o: src/misc.c src/misc.h | $(GNM_BUILD)
+	$(CLANG) $(CFLAGS) -DUSE_OPENGNM -I$(OPENGNM_PATH)/include -Isrc -o $@ $<
+
+$(GNM_OBJ): src/stage_gnm.c src/displayctx.h src/memalloc.h src/misc.h | $(GNM_BUILD)
+	$(CLANG) $(CFLAGS) -DUSE_OPENGNM -I$(OPENGNM_PATH)/include -Isrc -DAPP_CONTENT_ID=\"$(GNM_CONTENT_ID)\" -o $@ $<
+
+$(GNM_ELF): $(GNM_OBJ) $(GNM_SHARED_OBJS) $(OPENGNM_LIB) | $(GNM_BUILD)
+	$(LD_LLD) $(GNM_OBJ) $(GNM_SHARED_OBJS) -o $@ -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib -L$(OPENGNM_PATH) $(TOOLCHAIN)/lib/crt1.o $(GNM_LIBS) -lopengnm
+
+$(GNM_EBOOT): $(GNM_ELF) | $(GNM_BUILD)
+	cd $(GNM_BUILD) && $(abspath $(BIN))/create-fself -in=$(GNM_PROJECT).elf \
+		-out=$(GNM_PROJECT).oelf --eboot eboot.bin --paid 0x3800000000000011
+
+$(GNM_SFO): Makefile | $(GNM_BUILD)/sce_sys
+	$(BIN)/PkgTool.Core sfo_new $@
+	$(BIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(BIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
+	$(BIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(BIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(GNM_CONTENT_ID)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(BIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(GNM_TITLE)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(GNM_TITLE_ID)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
+
+$(GNM_GP4): $(GNM_EBOOT) $(GNM_SFO) $(GNM_ICON) $(GNM_SUPPORT) $(GNM_ASSETS) | $(GNM_BUILD)
+	cd $(GNM_BUILD) && $(abspath $(BIN))/create-gp4 -out pkg.gp4 --content-id=$(GNM_CONTENT_ID) \
+		--files "eboot.bin sce_module/libc.prx sce_module/libSceFios2.prx sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png assets/misc/tri.vert.sb assets/misc/tri.frag.sb"
+
+$(GNM_PKG): $(GNM_GP4) | $(GNM_BUILD)
+	cd $(GNM_BUILD) && $(abspath $(BIN))/PkgTool.Core pkg_build pkg.gp4 .
+
+verify: $(PKG) $(DIAG_PKG) $(GPU_PKG) $(GNM_PKG)
 	$(BIN)/readoelf $(ELF)
 	$(PYTHON) tools/check_pkg.py $(PKG) $(CONTENT_ID)
 	$(BIN)/readoelf $(DIAG_ELF)
 	$(PYTHON) tools/check_pkg.py $(DIAG_PKG) $(DIAG_CONTENT_ID)
 	$(BIN)/readoelf $(GPU_ELF)
 	$(PYTHON) tools/check_pkg.py $(GPU_PKG) $(GPU_CONTENT_ID) gde
+	$(BIN)/readoelf $(GNM_ELF)
+	$(PYTHON) tools/check_pkg.py $(GNM_PKG) $(GNM_CONTENT_ID)
 	@cmp -s $(ICON) $(DIAG_ICON) || { echo "Stage B icon0.png is not the official icon"; exit 1; }
 	@cmp -s $(ICON) $(GPU_ICON) || { echo "Stage C icon0.png is not the official icon"; exit 1; }
+	@cmp -s $(ICON) $(GNM_ICON) || { echo "Stage D icon0.png is not the official icon"; exit 1; }
 	@echo "Icon: all three PKGs use sce_sys/icon0.png derived from $(OFFICIAL_ICON)"
 
 clean:

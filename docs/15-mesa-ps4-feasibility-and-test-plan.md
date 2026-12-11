@@ -478,8 +478,7 @@ Mesa/Zink/RADV and reports each step. Proposed naming:
 | 20 | Texture upload | glTexImage2D succeeds |
 | 21 | Textured quad draw | glDrawArrays returns (command acceptance only) |
 | 22 | Frame present | eglSwapBuffers returns EGL_TRUE AND GPU fence label reaches ticket |
-| 23 | Multi-frame present | N frames presented successfully, each verified by fence label |
-| 23 | Multi-frame present | N frames presented successfully |
+| 23 | Multi-frame present | N frames presented successfully, each verified by GPU fence |
 
 ### 12.3 Failure handling
 
@@ -672,12 +671,13 @@ Yes, with caveats:
 
 ### Commit hash
 
-Document introduced by commit `341102f` (full SHA: `341102f...`).
-Last modified by commit `147aad3` (full SHA: `147aad309a4acb259c305917c805be51d534a54d`).
-Branch HEAD at time of this audit: `147aad309a4acb259c305917c805be51d534a54d`.
-Note: the earlier report that announced `147aad3` referred to HEAD, not to the
-commit that introduced the document (`341102f`). Both hashes are valid for
-different questions; HEAD is `147aad3`.
+Historical commit information (not current HEAD):
+- Original document introduction: `341102f` (7-char prefix; full SHA not captured).
+- Previous major documentation revision: `147aad309a4acb259c305917c805be51d534a54d`.
+- Latest audit revision (this update): `9fa3144a91b47318bca3f6f72f2969148ee41176`.
+
+These are historical references. The current branch HEAD changes with each
+commit; do not treat any of these as the live HEAD.
 
 ### Build and packaging validation
 
@@ -746,7 +746,10 @@ where `want` is the ticket value cast to uint32. This is in `ac_drm_cs_query_fen
 - The arena is allocated with `sceKernelAllocateDirectMemory(..., ORBIS_KERNEL_WB_ONION, ...)`
   (line ~3220). WB_ONION means write-back, cached, coherent for both CPU and GPU.
 - `ORBIS_DIRECT_ALIGN` = 0x200000 (2 MiB).
-- The fence label is in WB_ONION memory: CPU-cached and GPU-coherent.
+- The fence label is in WB_ONION memory: CPU-cached and GPU-coherent on the
+  firmware versions where this has been observed. Whether WB_ONION coherency
+  behaves identically on 6.72 is unverified. [Source-code evidence; not
+  runtime-verified on 6.72]
 - Before submit, `sceGnmFlushGarlic()` is called to drain write-combined memory.
 - `__builtin_ia32_sfence()` is emitted before submit (line ~9739) to drain
   CPU store buffers.
@@ -827,10 +830,12 @@ submit behavior (`sceGnmSubmitCommandBuffers`) is used by both, and firmware
 - `ac_drm_query_firmware_version` returns 0 on gfx7 (Liverpool). All consumers
   are gated on GFX8+, so firmware version is inert on this generation.
 - `sceKernelUsleep`, `sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`,
-  `sceGnmSubmitCommandBuffers` are standard system calls available across firmware
-  versions.
+  `sceGnmSubmitCommandBuffers` are standard PS4 system calls. Their availability
+  on 6.72 is assumed from OpenOrbis headers and source, not confirmed by a 6.72
+  Mesa run. [Source-code evidence; not runtime-verified on 6.72]
 - No firmware-specific register sequences or init are needed for the Mesa path
   (unlike GNM direct, which needs firmware-captured init sequences).
+  [Source-code evidence; not runtime-verified on 6.72]
 - The port author tested on firmware 9.00; 6.72 is untested.
 
 ### 17.11 Evidence for successful synchronization on real hardware
@@ -841,6 +846,53 @@ submit behavior (`sceGnmSubmitCommandBuffers`) is used by both, and firmware
   but does not specify firmware version.
 - No explicit statement of firmware 6.72 + RADV success exists in any inspected
   source or documentation.
+
+## 17b. Public OpenGL synchronization APIs available to a diagnostic
+
+Source: Mesa main (`src/mesa/main/syncobj.c`), Zink (`src/gallium/drivers/zink/zink_fence.c`,
+`zink_screen.c`), and RADV sync provider (`ac_orbis_drm.c`).
+
+### 17b.1 Supported APIs
+
+- `glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)` — creates a GL sync object.
+  Implemented in Mesa (`_mesa_FenceSync`).
+- `glClientWaitSync(sync, flags, timeout)` — waits with a finite timeout.
+  Implemented in Mesa (`_mesa_ClientWaitSync`).
+- `glFinish()` — blocks until all commands complete.
+
+### 17b.2 Implementation path
+
+- Zink implements pipe fences via `zink_fence_finish()` (zink_fence.c), which
+  calls `fence_wait()` → `zink_screen_timeline_wait()` → `vkWaitSemaphores()`.
+- `vkWaitSemaphores` calls RADV's sync provider (`orbis_sync_wait`), which
+  polls `orbis_fence_label` with a bounded wait (`ORBIS_WAIT_CAP_NS` = 5 s).
+- Therefore `glClientWaitSync` with a timeout is supported and bounded.
+
+### 17b.3 Proposed bounded sequence
+
+1. Submit drawing commands (`glDrawArrays`).
+2. Create sync: `sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)`.
+3. Flush: `glFlush()` (ensures commands are submitted to the GPU).
+4. Wait: `status = glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, timeout_ns)`.
+5. Check: `status == GL_ALREADY_SIGNALED` or `GL_CONDITION_SATISFIED` means
+   GPU completion; `GL_TIMEOUT_EXPIRED` means not yet; `GL_WAIT_FAILED` means error.
+6. Delete: `glDeleteSync(sync)`.
+7. Only then report GPU completion.
+
+### 17b.4 eglSwapBuffers synchronization
+
+`eglSwapBuffers` submits the frame for presentation via wsi_orbis. It waits
+for a flip slot (bounded by `WSI_ORBIS_THROTTLE_NS`). It does not guarantee
+GPU completion of all prior commands; `glFinish` or `glClientWaitSync` is
+still needed for GPU-completion verification.
+
+### 17b.5 Limitations
+
+- Timeout values are in nanoseconds; use `sceKernelGetProcessTimeCounter` or
+  `os_time_get_absolute_timeout` for conversion.
+- `glFinish` blocks indefinitely; prefer `glClientWaitSync` with a finite
+  timeout for diagnostics.
+- These APIs are source-verified, not hardware-verified on 6.72.
 
 ## 18. VideoOut ownership and recovery design for Stage E
 
@@ -853,43 +905,52 @@ simultaneously.
 ### 18.2 wsi_orbis VideoOut usage
 
 From `platform_orbis.c` and `wsi_orbis.c`:
-- wsi_orbis opens its own VideoOut handle internally (in `wsi_orbis_scanout_create`).
+- wsi_orbis opens its own VideoOut handle internally, in
+  `wsi_orbis_scanout_create()` (src/vulkan/wsi/wsi_orbis.c), called when the
+  swapchain is created.
 - It registers its own buffers (`sceVideoOutRegisterBuffers`).
 - It submits flips (`sceVideoOutSubmitFlip`).
 - The application does not directly control the VideoOut handle when using Mesa.
 
-### 18.3 Safe ownership transition
+### 18.3 Safe ownership transition (corrected)
 
-Proposed sequence for Stage E:
+Source finding: `platform_orbis.c` states that sceVideoOutOpen is called by
+wsi_orbis "after this point" (i.e. after eglCreateWindowSurface), when the
+swapchain appears. Therefore the CPU VideoOut handle can remain open during:
+- `eglGetDisplay`
+- `eglInitialize`
+- `eglBindAPI`
+- `eglChooseConfig`
+- `eglCreateWindowSurface`
 
-1. **Before EGL init**: Application owns VideoOut. CPU diagnostic screen is
-   active. All checkpoints 1-5 use CPU rendering.
+The earliest operation that requires releasing the CPU VideoOut handle is
+swapchain creation, which happens at the first `eglSwapBuffers` (or surface
+make-current with a window surface that triggers swapchain creation). At that
+point wsi_orbis calls `sceVideoOutOpen`.
 
-2. **EGL init begins**: Application must release VideoOut before calling
-   `eglInitialize` (or at least before `eglCreateWindowSurface`), because
-   wsi_orbis will open its own handle. Options:
-   a. Close VideoOut handle and unregister buffers before EGL init.
-   b. Keep VideoOut open but stop using it; let wsi_orbis open a second handle
-      (may fail — sceVideoOut allows limited handles per process).
+Corrected sequence for Stage E:
 
-   Recommendation: Option (a). Close VideoOut cleanly before EGL init. The CPU
-   diagnostic screen will freeze on the last frame (acceptable — it shows the
-   last checkpoint).
+1. **Before first present**: Application owns VideoOut. CPU diagnostic screen
+   is active. All checkpoints 1-12 (including EGL init and surface creation)
+   can run with CPU VideoOut still open.
 
-3. **EGL init**: wsi_orbis opens VideoOut internally. Mesa takes ownership.
+2. **At first eglSwapBuffers**: wsi_orbis opens its own VideoOut handle.
+   The application must release its CPU VideoOut handle before this call, or
+   accept that two handles may be open. Source evidence does not confirm
+   whether two handles are allowed or prohibited on 6.72.
 
-4. **On EGL failure**: The application cannot easily restore the CPU screen
-   because VideoOut was closed. Options:
-   a. Re-open VideoOut and re-register CPU buffers (full re-init).
-   b. Keep a minimal CPU framebuffer path as fallback (complex).
-   c. Log the failure and idle (user reads /dev/klog).
+   Recommendation: close the CPU VideoOut handle immediately before the first
+   `eglSwapBuffers`. The last CPU-rendered frame remains on screen (frozen)
+   until Mesa presents its first frame.
 
-   Recommendation: Option (a) for checkpoint failures before EGL init; option (c)
-   for failures after EGL init (wsi_orbis owns VideoOut).
+3. **On failure before first present**: CPU screen is still available; report
+   the failed checkpoint on the CPU screen.
+
+4. **On failure after first present**: Mesa owns VideoOut. Recovery requires
+   destroying the EGL surface/context and terminating EGL (see section 18.6).
 
 5. **After Mesa init succeeds**: Mesa owns presentation. CPU diagnostics are
-   no longer available. Final report must be shown via Mesa (text rendering) or
-   via a final CPU screen after Mesa shutdown.
+   no longer available unless recovery is performed.
 
 ### 18.4 Buffer registration
 
@@ -908,15 +969,40 @@ Proposed sequence for Stage E:
 - **Checkpoint 13-23 (post-EGL)**: Mesa owns display. On failure, log to
   /dev/klog and idle. CPU screen cannot be restored without shutting down Mesa.
 
-### 18.6 Can CPU diagnostics and Mesa presentation coexist?
+### 18.6 Post-EGL failure recovery
+
+Investigation of wsi_orbis cleanup paths:
+- `wsi_orbis_scanout_destroy()` (src/vulkan/wsi/wsi_orbis.c) drains pending
+  flips (bounded, 2 s), then releases buffers and frees the scanout.
+- EGL surface destruction calls into the DRI layer, which destroys the
+  swapchain, which calls wsi_orbis_scanout_destroy.
+- EGL context destruction and eglTerminate release Mesa resources.
+
+Whether the application can safely re-open VideoOut and resume CPU diagnostics
+after EGL termination depends on whether sceVideoOutClose fully releases the
+handle and whether the display controller stops scanning. Source evidence does
+not confirm this. The wsi_orbis code calls sceVideoOutClose but notes it has
+"never been measured" whether it is synchronous.
+
+Assessment: recovery is plausible but not proven. Recommended approach:
+1. On post-EGL failure, call eglDestroySurface, eglDestroyContext, eglTerminate.
+2. Call wsi_orbis_scanout_destroy (via swapchain destruction).
+3. Attempt sceVideoOutOpen again.
+4. If successful, re-register CPU buffers and resume CPU error reporting.
+5. If any step fails, log to /dev/klog and idle (fallback).
+
+The diagnostic must not leave the user with a blank screen if recovery succeeds.
+If recovery fails, /dev/klog is the fallback.
+
+### 18.7 Can CPU diagnostics and Mesa presentation coexist?
 
 No, not on the same VideoOut handle. wsi_orbis opens its own handle internally.
-The application must release VideoOut before EGL init and cannot easily get it
-back without re-initialization.
+The application must release its handle before the first present and cannot share
+the handle with Mesa.
 
-A safe design: show all pre-EGL checkpoints on CPU screen, then close VideoOut,
-init EGL, and use Mesa for any post-init reporting. On failure after EGL init,
-log to /dev/klog only.
+A safe design: show pre-present checkpoints on CPU screen, release VideoOut
+before first present, use Mesa for post-present reporting, and attempt recovery
+on failure (section 18.6).
 
 ## 19. Corrected diagnostic success criteria
 
@@ -1004,14 +1090,13 @@ Bounded synchronization strategy:
 
 ## 22. Final report
 
-### 1. Actual branch HEAD and corrected commit information
+### 1. Historical commit information
 
 - Branch: `freebuff/75ba26ef615539573c3c7a6d`
-- HEAD: `147aad309a4acb259c305917c805be51d534a54d`
-- Document introduced by: `341102f` (full SHA not captured; 7-char prefix)
-- Document last modified by: `147aad309a4acb259c305917c805be51d534a54d`
-- The earlier report announcing `147aad3` was correct about HEAD but did not
-  distinguish HEAD from the document-introducing commit.
+- Original document introduction: `341102f`.
+- Previous major documentation revision: `147aad309a4acb259c305917c805be51d534a54d`.
+- Latest audit revision: `9fa3144a91b47318bca3f6f72f2969148ee41176`.
+- Current HEAD is not recorded here; it changes with each commit.
 
 ### 2. Exact RADV synchronization implementation
 

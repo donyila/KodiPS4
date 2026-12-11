@@ -144,9 +144,16 @@ Stage C GPU test:
 | TITLE_ID | KODI00003 |
 | CONTENT_ID | IV0000-KODI00003_00-KODIGPUTEST00001 |
 | VERSION | 01.00 |
-| APP_TYPE | 1 (application) |
-| CATEGORY | gd |
-| SYSTEM_VER | 0 |
+| APP_TYPE | 0 |
+| CATEGORY | gde (Non-Game Mini App / Video Service Native App) |
+| FORMAT | obs |
+| ATTRIBUTE | 0x20814016 |
+| ATTRIBUTE2 | 0x6 |
+| SYSTEM_VER | 0x3fc |
+
+Stage C uses different launch values from the other two applications on
+purpose: the shell must start it as an app that may use Piglet (see "Why
+`eglGetDisplay` returned no display" below).
 
 The three applications have different TITLE_IDs, so all of them can be
 installed at the same time.
@@ -181,6 +188,55 @@ shader binary compiler** (PSBC/PSSL) or a set of ready shader binaries. The
 smallest next step is to add one: compile two small shaders offline, commit
 the resulting `.sb` files, and load them with `glShaderBinary` in the same
 Stage C program, or build a GNM renderer with the same shaders.
+
+### Why `eglGetDisplay` returned no display
+
+The Stage C code path is correct, but the first console run stopped at
+`eglGetDisplay` with `FAIL 0x00000001`. That number was our own marker for
+"the call returned `EGL_NO_DISPLAY`", not an EGL error code. The call really
+did return no display.
+
+What the headers and the sample show:
+
+- `EGL/eglplatform.h` defines `EGLNativeDisplayType` as `int` when `__PIGLET__`
+  is set, so `EGL_DEFAULT_DISPLAY` is the integer `0`, and `EGLDisplay` is a
+  pointer.
+- `EGL_NO_DISPLAY` is `(EGLDisplay)0`. A `NULL` return means "no display" and
+generates no EGL error; the EGL specification says so for
+  `eglGetDisplay`.
+- Our order matches `samples/piglet/piglet/PigletApplication.cpp`: load the
+  Piglet module, call `scePigletSetConfigurationVSH`, then `eglGetDisplay`.
+  The module load and the configuration call both succeed.
+
+Why the compositor returns nothing: Piglet does not allocate its
+`systemSharedMemorySize` and `videoSharedMemorySize` itself. It asks the
+`GnmCompositor` process over IPC for direct memory, and that process sets the
+budget from the **launch parameters of the application**. A homebrew package
+with `APP_TYPE 1` and `CATEGORY gd` (a "game") gets a game budget and no
+video memory for Piglet. flatz documented this exact failure in his OpenGL ES
+write-up: `[PIG]C-pglInitializeLibrary:229 - Failed to initialize platform
+layer!`, then `[PIG]E-eglGetDisplay:684 - Out of memory!`, and `eglGetDisplay`
+returning `NULL`; his fix was to launch the app under a non-game category.
+
+Hardware-verified projects use the RetroArch for PS4 launch values for any
+app that draws with Piglet, with the same OpenOrbis `create-fself` and default
+PAID (`0x3800000000000011`): `APP_TYPE 0`, `CATEGORY gde`, `FORMAT obs`,
+`ATTRIBUTE 0x20814016`, `ATTRIBUTE2 0x6`, `SYSTEM_VER 0x3fc`. Their notes say
+the plain OpenOrbis sample values make Piglet return no EGL display.
+
+So the fix is in the package metadata, not in the EGL code:
+
+- Stage C now writes those launch values into `sce_sys/param.sfo`.
+- The main and Stage B packages keep their working values (`APP_TYPE 1`,
+  `CATEGORY gd`), because they do not use Piglet. Their code is unchanged.
+- `tools/check_pkg.py` takes the expected category as a third argument, so
+  `make verify` checks `gde` for Stage C and `gd` for the other two.
+
+The EGL step now also prints more data before the report screen: the size of
+`EGLNativeDisplayType` and `EGLDisplay`, the value of `EGL_DEFAULT_DISPLAY`,
+the returned handle, and `eglGetError()`. The step code stores the EGL error
+instead of our own `1`. If the call fails again, the log names the cause and
+points at `/dev/klog` (`[PIG] ... Out of memory`).
 
 ### Why the ID changed (CE-32957-6)
 
@@ -255,7 +311,7 @@ Built on the Freebuff Linux VM on 2026-12-10:
 | ELF | 142272 bytes | 124592 bytes | 127008 bytes |
 | eboot.bin | 121600 bytes | 103760 bytes | 106752 bytes |
 | PKG | 6619136 bytes | 6619136 bytes | 6619136 bytes |
-| PKG SHA-256 | `158e2045a349476566ea4bac09b8ceb7fd112fc5840ef9e0eb754f050a4ca11c` | `8615dd5c2e1cfc830014ec770b5b050ee1f11ae066d1a595a55936e31ce4caa5` | `1a60f3d018aff31fe0cd1b3259f576ccb3f399d24b8cc4f780e2a84d9b1820a7` |
+| PKG SHA-256 | `158e2045a349476566ea4bac09b8ceb7fd112fc5840ef9e0eb754f050a4ca11c` | `8615dd5c2e1cfc830014ec770b5b050ee1f11ae066d1a595a55936e31ce4caa5` | `a6a682341600d32df606ad6f30ea05947a5077e9d4e024d2f4b3667142314179` |
 | icon0.png | 512x512, from `icon.png` | same | same |
 
 A rebuild does not produce the same PKG bytes: `create-gp4` writes a build
@@ -282,9 +338,12 @@ Console status:
   GoldHEN 2.4b16.5: it installs, starts, draws, reads the controller, draws the
   colour bars and exits to the home screen. Stage B was not retested after that
   result.
-- Stage C has **not** been run on a PS4. Its build, its package content and its
-  metadata are checked on the host only. The GPU code path, the module load and
-  the EGL calls are unproven until it is run on the console.
+- Stage C was run on the same console: the app started, the Piglet module
+  loaded (`0x00000083`) and `scePigletSetConfigurationVSH` succeeded, then
+  `eglGetDisplay` returned no display and the CPU report screen showed
+  `GPU RENDER PATH: FAIL`. The package launch values were changed as
+  described above. The new PKG has **not** been run on a PS4 yet, so GPU
+  rendering is still unproven.
 
 ## Install on the console (manual step)
 

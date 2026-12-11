@@ -382,6 +382,7 @@ static int gpu_init(void)
     int32_t minor = 0;
     EGLConfig config = NULL;
     EGLint num_configs = 0;
+    EGLint egl_error = EGL_SUCCESS;
     int32_t mstart = 0;
 
     const EGLint attribs[] = {
@@ -433,21 +434,52 @@ static int gpu_init(void)
     g_config.dbgPosCmd_0x44 = FRAME_HEIGHT;
     g_config.unk_0x5C = 2;
 
-    rc = scePigletSetConfigurationVSH(&g_config) ? 0 : -1;
-    step("scePigletSetConfigurationVSH", rc >= 0, rc);
-    if (rc < 0)
+    rc = scePigletSetConfigurationVSH(&g_config) ? 1 : 0;
+    printf("stage-gpu: config flags=0x%08X system=%u MB video=%u MB flexible=%u MB\n",
+           (unsigned)g_config.flags,
+           (unsigned)(g_config.systemSharedMemorySize / (1024u * 1024u)),
+           (unsigned)(g_config.videoSharedMemorySize / (1024u * 1024u)),
+           (unsigned)(g_config.maxMappedFlexibleMemory / (1024u * 1024u)));
+    step("scePigletSetConfigurationVSH", rc == 1, rc);
+    if (rc != 1)
         return 0;
 
     g_window.uID = 0;
     g_window.uWidth = FRAME_WIDTH;
     g_window.uHeight = FRAME_HEIGHT;
 
-    /* 3. EGL display, surface and context. */
+    /* 3. EGL display.
+     *
+     * eglGetDisplay takes an EGLNativeDisplayType. On Piglet that type is
+     * "int" (see EGL/eglplatform.h, __PIGLET__), EGL_DEFAULT_DISPLAY is 0,
+     * and EGLDisplay is a pointer. A return of EGL_NO_DISPLAY (NULL) means
+     * "no display"; it is not an error number. The handle value and the EGL
+     * error are printed on separate lines so they cannot be confused.
+     */
+    (void)eglGetError();  /* start from EGL_SUCCESS */
+
+    printf("stage-gpu: EGL types: EGLNativeDisplayType %u bytes, "
+           "EGL_DEFAULT_DISPLAY %d, EGLDisplay %u bytes\n",
+           (unsigned)sizeof(EGLNativeDisplayType),
+           (int)EGL_DEFAULT_DISPLAY,
+           (unsigned)sizeof(EGLDisplay));
+
     g_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    rc = (g_display != EGL_NO_DISPLAY) ? 0 : 1;
-    step("eglGetDisplay", rc == 0, rc);
-    if (rc != 0)
+
+    egl_error = (EGLint)eglGetError();
+    printf("stage-gpu: eglGetDisplay -> %p (EGL_NO_DISPLAY is %p), eglGetError 0x%04X\n",
+           (void *)g_display, (void *)EGL_NO_DISPLAY, (unsigned)egl_error);
+
+    if (g_display == EGL_NO_DISPLAY) {
+        printf("stage-gpu: no EGL display. The module loaded and the configuration "
+               "was accepted, so the compositor did not give Piglet its video memory. "
+               "Check the param.sfo launch values (CATEGORY gde) and the "
+               "\"[PIG] ... Out of memory\" lines in /dev/klog.\n");
+        step("eglGetDisplay", 0, (int32_t)egl_error);
         return 0;
+    }
+
+    step("eglGetDisplay", 1, (int32_t)egl_error);
 
     rc = eglInitialize(g_display, &major, &minor) ? 0 : (int32_t)eglGetError();
     step("eglInitialize", rc == 0, rc);

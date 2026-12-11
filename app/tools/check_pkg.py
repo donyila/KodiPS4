@@ -130,9 +130,10 @@ def check_identifiers(header_cid, title_id, sfo_cid, pkg_name):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit("usage: check_pkg.py <pkg> [content-id]")
+        raise SystemExit("usage: check_pkg.py <pkg> [content-id] [category]")
     pkg = Path(sys.argv[1])
     content_id = sys.argv[2] if len(sys.argv) > 2 else None
+    category = sys.argv[3] if len(sys.argv) > 3 else "gd"
 
     if not pkg.exists():
         raise SystemExit("no such PKG: %s" % pkg)
@@ -216,9 +217,14 @@ def main():
         print("VERSION:    %s" % sfo.get("VERSION"))
         print("APP_VER:    %s" % sfo.get("APP_VER"))
         print("CATEGORY:   %s" % sfo.get("CATEGORY"))
+        print("APP_TYPE:   %s" % sfo.get("APP_TYPE"))
+        print("ATTRIBUTE:  %s" % sfo.get("ATTRIBUTE"))
+        print("ATTRIBUTE2: %s" % sfo.get("ATTRIBUTE2"))
+        print("FORMAT:     %s" % sfo.get("FORMAT"))
+        print("SYSTEM_VER: %s" % sfo.get("SYSTEM_VER"))
 
-        if sfo.get("CATEGORY") != "gd":
-            fail("CATEGORY is not gd")
+        if sfo.get("CATEGORY") != category:
+            fail("CATEGORY is %s, expected %s" % (sfo.get("CATEGORY"), category))
         if content_id and sfo.get("CONTENT_ID") != content_id:
             fail("CONTENT_ID in param.sfo is %s, expected %s" % (sfo.get("CONTENT_ID"), content_id))
 

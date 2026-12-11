@@ -244,18 +244,27 @@ $(GPU_EBOOT): $(GPU_ELF) | $(GPU_BUILD)
 $(GPU_ICON): $(ICON) | $(GPU_BUILD)/sce_sys
 	cp $< $@
 
+# Stage C needs the launch parameters of an app that draws with Piglet.
+# With the plain homebrew values (APP_TYPE 1, CATEGORY gd) the shell starts
+# the app with a game memory budget, the GnmCompositor process then refuses
+# the video direct memory that Piglet asks for, and eglGetDisplay returns
+# EGL_NO_DISPLAY ("[PIG] ... Failed to initialize platform layer", "Out of
+# memory" in /dev/klog). The values below are RetroArch for PS4's launch
+# parameters, which are known to give a Piglet app its EGL display.
 $(GPU_SFO): Makefile | $(GPU_BUILD)/sce_sys
 	$(BIN)/PkgTool.Core sfo_new $@
-	$(BIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
+	$(BIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 0
 	$(BIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
-	$(BIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
-	$(BIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(BIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0x20814016
+	$(BIN)/PkgTool.Core sfo_setentry $@ ATTRIBUTE2 --type Integer --maxsize 4 --value 0x6
+	$(BIN)/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde'
+	$(BIN)/PkgTool.Core sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value 'obs'
 	$(BIN)/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(GPU_CONTENT_ID)'
 	$(BIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
-	$(BIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
 	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(GPU_TITLE)'
 	$(BIN)/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(GPU_TITLE_ID)'
 	$(BIN)/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'
+	$(BIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0x3fc
 
 $(GPU_GP4): $(GPU_EBOOT) $(GPU_SFO) $(GPU_ICON) $(GPU_SUPPORT) | $(GPU_BUILD)
 	cd $(GPU_BUILD) && $(abspath $(BIN))/create-gp4 -out pkg.gp4 --content-id=$(GPU_CONTENT_ID) \
@@ -270,7 +279,7 @@ verify: $(PKG) $(DIAG_PKG) $(GPU_PKG)
 	$(BIN)/readoelf $(DIAG_ELF)
 	$(PYTHON) tools/check_pkg.py $(DIAG_PKG) $(DIAG_CONTENT_ID)
 	$(BIN)/readoelf $(GPU_ELF)
-	$(PYTHON) tools/check_pkg.py $(GPU_PKG) $(GPU_CONTENT_ID)
+	$(PYTHON) tools/check_pkg.py $(GPU_PKG) $(GPU_CONTENT_ID) gde
 	@cmp -s $(ICON) $(DIAG_ICON) || { echo "Stage B icon0.png is not the official icon"; exit 1; }
 	@cmp -s $(ICON) $(GPU_ICON) || { echo "Stage C icon0.png is not the official icon"; exit 1; }
 	@echo "Icon: all three PKGs use sce_sys/icon0.png derived from $(OFFICIAL_ICON)"

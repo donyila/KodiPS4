@@ -757,6 +757,7 @@ static GLint         g_attr_pos = -1;
 static GLint         g_attr_color = -1;
 static int           g_shaders_ready = 0;
 static int           g_first_frame = 1;
+static GLenum        g_triangle_setup_error = GL_NO_ERROR;
 static GLenum        g_triangle_draw_error = GL_NO_ERROR;
 static int           g_triangle_drawn = 0;
 
@@ -897,8 +898,15 @@ static void gpu_render_frame(uint64_t frame, double seconds, double fps)
 
     /* One large centered triangle, three vertex colours interpolated. */
     g_triangle_drawn = 0;
+    g_triangle_setup_error = GL_NO_ERROR;
     g_triangle_draw_error = GL_NO_ERROR;
     if (g_shaders_ready && g_program != 0) {
+        GLenum pre_err;
+        /* Drain and log any GL error already pending before this draw. */
+        while ((pre_err = glGetError()) != GL_NO_ERROR) {
+            log_msg("stage-gpu: pre-existing GL error before draw: 0x%04X", (unsigned)pre_err);
+        }
+
         glUseProgram(g_program);
         glVertexAttribPointer((GLuint)g_attr_pos, 2, GL_FLOAT, GL_FALSE,
                               5 * (GLsizei)sizeof(GLfloat), verts);
@@ -906,10 +914,22 @@ static void gpu_render_frame(uint64_t frame, double seconds, double fps)
         glVertexAttribPointer((GLuint)g_attr_color, 3, GL_FLOAT, GL_FALSE,
                               5 * (GLsizei)sizeof(GLfloat), verts + 2);
         glEnableVertexAttribArray((GLuint)g_attr_color);
+
+        /* Check setup before issuing the draw call. */
+        g_triangle_setup_error = glGetError();
+        if (g_triangle_setup_error != GL_NO_ERROR) {
+            log_msg("stage-gpu: GL error after program/attribute setup: 0x%04X",
+                    (unsigned)g_triangle_setup_error);
+        }
+
         glDrawArrays(GL_TRIANGLES, 0, 3);
         /* Check the draw submission now, before any later clear changes GL state. */
         g_triangle_draw_error = glGetError();
         g_triangle_drawn = 1;
+        if (g_triangle_draw_error != GL_NO_ERROR) {
+            log_msg("stage-gpu: GL error after glDrawArrays: 0x%04X",
+                    (unsigned)g_triangle_draw_error);
+        }
         glDisableVertexAttribArray((GLuint)g_attr_pos);
         glDisableVertexAttribArray((GLuint)g_attr_color);
         glUseProgram(0);
@@ -1097,7 +1117,6 @@ static int gpu_compile_shaders(void)
 
 static int gpu_init(void)
 {
-    char path[256];
     const char *prefix;
     int32_t rc;
     int32_t major = 0;
@@ -1135,64 +1154,86 @@ static int gpu_init(void)
         EGL_NONE,
     };
 
-    /* 1. The OpenGL ES 2.0 system library. */
-    prefix = sceKernelGetFsSandboxRandomWord();
-    if (prefix == NULL)
-        prefix = "";
-
-    snprintf(path, sizeof(path), "/%s/common/lib/libScePigletv2VSH.sprx", prefix);
-    log_msg("stage-gpu: loading %s", path);
-
-    index = ck_begin("Piglet module load");
-    rc = (int32_t)sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &mstart);
-    g_piglet = rc;
-    ck_end(index, rc >= 0, rc);
-    if (rc < 0)
-        return 0;
-
-    /* 1b. Shader compiler module (libSceShaccVSH.sprx).
+    /* 1. Load a MATCHED Piglet + Shacc pair from ONE directory.
      *
-     * Piglet on retail firmware has its runtime GLSL compiler removed. The
-     * compiler lives in this separate module, which must be loaded and its
-     * handle given to Piglet before shaders can be compiled. References:
-     *   PacBrew/SDL ps4 branch src/video/ps4/SDL_ps4piglet.c (PS4_PigletInit)
-     *   Mayo1970/ioQuake3-PS4 code/ps4/ps4_glimp.c
-     *   alechurri/libultraship ps4 src/ship/port/ps4/Ps4Platform.cpp
+     * Piglet and Shacc are a matched pair. libultraship loads both from the
+     * same directory and never mixes them. Mixing a Piglet from one directory
+     * with a Shacc from another can pair incompatible modules, so each
+     * directory is tried in full: Piglet and Shacc must both load from it.
+     * If either fails, Piglet is unloaded and the next directory is tried.
+     *
+     * Directory order follows the references (libultraship, SDL-PS4):
+     *   /data/self/system/common/lib  (preferred, user-installed pair)
+     *   /app0/assets/misc             (pair shipped inside the package)
+     *   /app0/sce_module
+     *   /<sandbox>/common/lib         (system location)
      */
     {
-        const char *fixed_paths[] = {
-            "/data/self/system/common/lib/libSceShaccVSH.sprx",
-            "/app0/sce_module/libSceShaccVSH.sprx",
-            "/app0/assets/misc/libSceShaccVSH.sprx",
-            NULL,
-        };
-        char sandbox_path[256];
-        int fi;
+        const char *dirs[8];
+        int ndirs = 0;
+        char sandbox_dir[256];
+        int di;
+        int pair_found = 0;
         int32_t mstart2 = 0;
-        int shacc_index;
 
+        prefix = sceKernelGetFsSandboxRandomWord();
         if (prefix == NULL)
             prefix = "";
-        snprintf(sandbox_path, sizeof(sandbox_path),
-                 "/%s/common/lib/libSceShaccVSH.sprx", prefix);
 
-        shacc_index = ck_begin("Shader compiler module load");
+        dirs[ndirs++] = "/data/self/system/common/lib";
+        dirs[ndirs++] = "/app0/assets/misc";
+        dirs[ndirs++] = "/app0/sce_module";
+        if (prefix[0] != '\0') {
+            snprintf(sandbox_dir, sizeof(sandbox_dir), "/%s/common/lib", prefix);
+            dirs[ndirs++] = sandbox_dir;
+        }
+        dirs[ndirs] = NULL;
+
+        g_piglet = -1;
         g_shacc = -1;
-        for (fi = 0; fixed_paths[fi] != NULL; fi++) {
-            int32_t r = (int32_t)sceKernelLoadStartModule(fixed_paths[fi], 0, NULL, 0, NULL, &mstart2);
-            log_msg("stage-gpu: try shacc %s -> 0x%08X", fixed_paths[fi], (unsigned)r);
-            if (r >= 0) {
-                g_shacc = r;
-                break;
+
+        index = ck_begin("Piglet module load");
+        for (di = 0; dirs[di] != NULL && !pair_found; di++) {
+            char ppath[512];
+            char spath[512];
+            int32_t ph;
+            int32_t sh;
+
+            snprintf(ppath, sizeof(ppath), "%s/libScePigletv2VSH.sprx", dirs[di]);
+            snprintf(spath, sizeof(spath), "%s/libSceShaccVSH.sprx", dirs[di]);
+
+            log_msg("stage-gpu: trying matched pair in %s", dirs[di]);
+
+            ph = (int32_t)sceKernelLoadStartModule(ppath, 0, NULL, 0, NULL, &mstart);
+            log_msg("stage-gpu:   Piglet %s -> 0x%08X", ppath, (unsigned)ph);
+            if (ph < 0) {
+                continue;
             }
+
+            sh = (int32_t)sceKernelLoadStartModule(spath, 0, NULL, 0, NULL, &mstart2);
+            log_msg("stage-gpu:   Shacc  %s -> 0x%08X", spath, (unsigned)sh);
+            if (sh < 0) {
+                int32_t mstop = 0;
+                sceKernelStopUnloadModule((uint32_t)ph, 0, NULL, 0, NULL, &mstop);
+                log_msg("stage-gpu:   Shacc missing in %s; pair rejected, Piglet unloaded", dirs[di]);
+                continue;
+            }
+
+            g_piglet = ph;
+            g_shacc = sh;
+            pair_found = 1;
+            log_msg("stage-gpu: matched pair selected from %s (Piglet=%d, Shacc=%d)",
+                    dirs[di], g_piglet, g_shacc);
         }
-        if (g_shacc < 0) {
-            int32_t r = (int32_t)sceKernelLoadStartModule(sandbox_path, 0, NULL, 0, NULL, &mstart2);
-            log_msg("stage-gpu: try shacc %s -> 0x%08X", sandbox_path, (unsigned)r);
-            if (r >= 0)
-                g_shacc = r;
+        rc = g_piglet;
+        ck_end(index, rc >= 0, rc);
+        if (rc < 0) {
+            log_msg("stage-gpu: no complete Piglet+Shacc pair found in any directory");
+            return 0;
         }
-        ck_end(shacc_index, g_shacc >= 0, g_shacc);
+
+        index = ck_begin("Shader compiler module load");
+        ck_end(index, g_shacc >= 0, g_shacc);
         log_msg("stage-gpu: shader compiler module handle = %d", g_shacc);
 
         if (g_shacc < 0) {
@@ -1596,15 +1637,22 @@ static void run_gpu_scene(void)
             int draw_ok;
             int didx = ck_begin("First GPU draw call");
             gpu_render_frame(frame, seconds, g_scene_fps);
-            draw_ok = g_triangle_drawn && g_triangle_draw_error == GL_NO_ERROR;
+            draw_ok = g_triangle_drawn && g_triangle_setup_error == GL_NO_ERROR &&
+                      g_triangle_draw_error == GL_NO_ERROR;
             if (!draw_ok) {
-                log_msg("stage-gpu: first draw not accepted: drawn=%d gl_error=0x%04X "
+                log_msg("stage-gpu: first draw not accepted: drawn=%d setup=0x%04X draw=0x%04X "
                         "(shaders_ready=%d). A submitted draw is not proof of visible rendering.",
-                        g_triangle_drawn, (unsigned)g_triangle_draw_error, g_shaders_ready);
+                        g_triangle_drawn, (unsigned)g_triangle_setup_error,
+                        (unsigned)g_triangle_draw_error, g_shaders_ready);
             } else {
                 log_msg("stage-gpu: first draw submitted without GL error; visibility is not verified");
             }
-            ck_end(didx, draw_ok, (int32_t)g_triangle_draw_error);
+            {
+                int32_t rc = (g_triangle_setup_error != GL_NO_ERROR)
+                                 ? (int32_t)g_triangle_setup_error
+                                 : (int32_t)g_triangle_draw_error;
+                ck_end(didx, draw_ok, rc);
+            }
 
             int sidx = ck_begin("EGL buffer swap");
             if (!eglSwapBuffers(g_display, g_surface)) {

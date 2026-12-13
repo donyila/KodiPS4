@@ -1,6 +1,8 @@
 # Mesa glrun on PS4 firmware 6.72 — V1-A build and static validation report
 
-Status: **V1-A complete. Nothing was run on the console.**
+Status: **V1-A and V1-A2 complete. Nothing was run on the console.**
+V1-A2 makes the environment shim fail-closed; see §13 for its changes and tests,
+and the refreshed hashes in §1.
 Scope: build, link, package and statically validate the upstream `glrun` probe
 from the prebuilt `orbis-ports/mesa-ps4` release bundle.
 V1-B (one controlled console run) is **not authorized** and did not start.
@@ -24,6 +26,7 @@ Labels used below:
 | Does the link resolve cleanly? | Yes. 154 dynamic imports, all exported by 6.72 modules. |
 | Is the `mincore` reference real in the final binary? | Yes, as a dynamic import, and 6.72 `libkernel` exports `mincore`. No stub was added. |
 | Can the arena be limited to 256 MiB without touching Mesa? | Yes: `ORBIS_ARENA_MIB=256`, read before the first allocation. A small shim applies it because a PS4 title starts with no environment. |
+| Can the 1024 MiB ladder start by accident? | No. The shim fails closed: no file, bad line, failed `setenv()`, or an arena value other than `256` ends the process with a klog message before Mesa starts. |
 | Is the result packaged? | Yes: SELF + 47 MB fake PKG, validated with the project's own checker. |
 | Was anything changed in Mesa, KodiPS4 or Stage C/D? | No. |
 
@@ -37,9 +40,9 @@ tests/mesa-glrun/out/IV0000-MESA00001_00-MESAGLRUN0000001.pkg
 
 | Artifact | Size (bytes) | SHA-256 |
 |---|---|---|
-| `glrun.elf` | 48,592,904 | `ad0f5513858e63fd480dcee227a4037445b42c56966ecdcb90ccb6b48041ad86` |
-| `eboot.bin` | 46,442,272 | `a952e704407e5da5e64b4c7e8f99887dde4a0fb18fdd1174e637078cf925ff03` |
-| PKG | 48,824,320 | `4db2c08127fab010edf8d7aee0fbd5ca60eb55a0e571e773d556f5f6fb73d0c8` |
+| `glrun.elf` | 48,595,752 | `9b536d649dc1d37c96816ab4208bfac7b85fc795a63e506e82d791276d24bee4` |
+| `eboot.bin` | 46,442,272 | `de6d7b62cff74513f56bbc713e2536cc483e837182e372b85c2d6937c51dc647` |
+| PKG | 48,824,320 | `579833a067613fe2146f09d247a397afe265fc259e2260ebeee9ca30312408e1` |
 
 **Verified from binary:** sizes and hashes above (`stat`, `sha256sum`).
 
@@ -152,14 +155,15 @@ linked ELF). So `glrun.c` is compiled with `-Dmain=glrun_main` — no edit to th
 file — and `envfile.c` supplies `main`, applies `/data/orbis-env.txt` in the
 grammar compat documents, then calls `glrun_main()`.
 
-The file reads `/data/orbis-env.txt` first, then the three legacy names compat
-still loads. It does not overwrite a value the process already has.
+As of V1-A2 the shim reads **one** file, `/data/orbis-env.txt`, applies every
+value with `setenv(..., 1)` so the file wins, and refuses to continue on any
+failure. §13 has the contract and the host tests.
 
-This is new code. It builds and is linked in the right place (**verified from
-binary**: `main` at `0x5380` is in `envfile.o` and calls `glrun_main` at
-`0x4020`), and the pass-through is trivial, but it has **not** run on the
-console. The proof that it worked will be the driver's own log line:
-`orbis-drm: ORBIS_ARENA_MIB=256 - the ladder is skipped`.
+This code builds and is linked in the right place (**verified from binary**:
+`main` is in `envfile.o` and calls `glrun_main`), and its failure and success
+paths are covered by host tests, but it has **not** run on the console. The
+proof that it worked will be its own klog line before `glrun_main`, and then
+the driver's `orbis-drm: ORBIS_ARENA_MIB=256 - the ladder is skipped`.
 
 ---
 
@@ -222,8 +226,9 @@ set, the driver fails with `-ENOMEM` and creates no device. That failure is
 safe and logged, but it ends the run.
 
 **How the value reaches the driver.** A console has no shell. The build applies
-`/data/orbis-env.txt` before `glrun` runs (§4.3). The file to put on the
-console:
+`/data/orbis-env.txt` before `glrun` runs, and it does not start Mesa unless
+`ORBIS_ARENA_MIB` is present and exactly `256` (§4.3, §13). The file to put on
+the console:
 
 ```
 MESA_LOG_LEVEL=info
@@ -240,18 +245,19 @@ firmware 9.00, so 6.72 remains untested. **Not verified.**
 From `tests/mesa-glrun/logs/build.txt`:
 
 ```
-ELF   48592904 bytes
+ELF   48595752 bytes
 EBOOT 46442272 bytes
 PKG   48824320 bytes
-SHA256 4db2c08127fab010edf8d7aee0fbd5ca60eb55a0e571e773d556f5f6fb73d0c8
+SHA256 579833a067613fe2146f09d247a397afe265fc259e2260ebeee9ca30312408e1
 ```
 
 The orbis-compat build at `3140784` ran its own checks first and reported
 `all checks passed` (`logs/compat-build.txt`).
 
 Nothing in this build needed a source patch to Mesa, `glrun.c`, KodiPS4 or the
-SDK. The only new code is the 96-line env-file shim, and the only compile-time
-change to the probe is `-Dmain=glrun_main`.
+SDK. The only new code is the env-file shim (now 200 lines, fail-closed) and its
+host test, and the only compile-time change to the probe is
+`-Dmain=glrun_main`.
 
 ---
 
@@ -265,7 +271,7 @@ change to the probe is `-Dmain=glrun_main`.
 | Type | `DYN` (position-independent executable) |
 | Interpreter | `/libexec/ld-elf.so.1` |
 | Program headers | 9 |
-| Text segment file size | 0x2a38644 (44,286,020 bytes) |
+| Text segment file size | 0x2a38a04 (44,286,980 bytes) |
 | Stack | `GNU_STACK` RW, no execute |
 | TLS | 0x22a8 bytes |
 
@@ -370,8 +376,8 @@ is the only claim this probe can make about GPU rendering.
 | PKG installs but the loader rejects the SELF at 6.72 | Low | "Cannot start the application", no klog | Same `create-fself` recipe and `PAID` as the working Stage A–D packages |
 | 256 MiB arena refused, no fallback | Medium | EGL init fails, run ends cleanly | Error is logged; retry with `ORBIS_ARENA_MIB=512`, one step at a time |
 | `gd` category is not enough for a GPU title | Medium | Black screen or early exit | Change only CATEGORY to `gde`, as Stage C's experiment did |
-| Env-file shim does not reach `getenv` | Low | Ladder starts at 1024 MiB, which is the "over-large map froze the console" case | The first klog line says whether `ORBIS_ARENA_MIB` was seen; if not, stop |
-| 1024 MiB allocation freezes the console | Low if the shim works, medium if not | Forced power cycle | Do not run V1-B without the shim's log line confirmed |
+| Env file is missing, unreadable, malformed or wrong | Low | Shim prints a klog `FAIL` line and exits before Mesa; no GPU allocation | Read the klog `glrun-env:` lines; fix the file and reinstall nothing |
+| Shim approves but the driver still uses 1024 MiB | Very low | The over-large map that froze a console once | The driver's next line says `ORBIS_ARENA_MIB=256 - the ladder is skipped`; stop if it does not |
 | Mesa submits commands the driver does not complete | Medium | Fence never signals, app idles | `ORBIS_WATCHDOG`, `MESA_LOG_LEVEL=info`; do not repeat automatically |
 | Swapchain images rejected by VideoOut | Medium | `eglSwapBuffers` fails, no picture | Log line gives the VideoOut error code |
 | 47 MB package / 46 MB eboot load slowly or fail to allocate | Low | Long load, possible memory pressure | Nothing else running; expect slow first launch |
@@ -381,9 +387,11 @@ is the only claim this probe can make about GPU rendering.
 
 ## 11. Unresolved issues
 
-1. **The env-file shim is unproven on hardware.** It is the only path to
-   `ORBIS_ARENA_MIB=256`. V1-B must read the driver's `ORBIS_ARENA_MIB=… — the
-   ladder is skipped` line before trusting the rest of the run.
+1. **The env-file shim is proven on the host, not on hardware.** Its failure
+   paths and success path pass 14 host cases (§13), but the PS4 side is
+   unproven. V1-B must see the `glrun-env: OK …` line and then the driver's
+   `ORBIS_ARENA_MIB=256 - the ladder is skipped` line before trusting the rest
+   of the run.
 2. **256 MiB is chosen, not measured.** It is a **technical assessment** based
    on RADV's rings, the 32 MiB private slice and a 1920×1080 swapchain. If EGL
    fails with `-ENOMEM`, the next step is 512 MiB, not a source change.
@@ -409,10 +417,11 @@ is the only claim this probe can make about GPU rendering.
 
 Not started. When the user approves, one run, with:
 
-- the exact PKG above (SHA-256 `4db2c081…`), installed next to Kodi, nothing
+- the exact PKG above (SHA-256 `579833a0…`), installed next to Kodi, nothing
   overwritten;
 - `/data/orbis-env.txt` containing `MESA_LOG_LEVEL=info` and
-  `ORBIS_ARENA_MIB=256`;
+  `ORBIS_ARENA_MIB=256`; the `glrun-env: OK` klog line must appear before any
+  driver line, or the run is void;
 - klog capture plus UDP netlog on port 18194;
 - no other experimental GPU title running.
 
@@ -424,3 +433,121 @@ initialized, RADV initialized, Liverpool identified, GPU rendering verified (by
 readback), GPU completion verified, CPU readback verified, swap calls verified,
 and visible display verified — with the last one only if the frames were
 actually seen on the TV.
+
+---
+
+## 13. V1-A2 — fail-closed environment shim
+
+V1-A's shim loaded four files, ignored every failure, and always called
+`glrun_main()`. A missing or wrong `ORBIS_ARENA_MIB` let the driver start its
+1024 MiB ladder — the size that has frozen a console before.
+
+### 13.1 Contract
+
+`tests/mesa-glrun/src/envfile.c` now reads **one** file,
+`/data/orbis-env.txt`, and requires all of the following:
+
+1. The file opens for reading.
+2. Every non-comment line has a key and an `=`, and no line is cut by the
+   512-byte buffer.
+3. `ORBIS_ARENA_MIB` appears, and its value is exactly `256`. This is checked
+   before `setenv()`, so a wrong size never enters the environment.
+4. Every `setenv(key, value, 1)` returns 0, and `getenv(key)` reads the same
+   value back.
+5. After the file is closed, `getenv("ORBIS_ARENA_MIB")` is exactly `256`.
+
+If any step fails, the shim writes a `glrun-env: FAIL …` line, returns exit
+status 1, and **does not call `glrun_main()`**. EGL, RADV and every direct
+memory allocation are therefore never reached.
+
+On success it writes
+`glrun-env: OK /data/orbis-env.txt loaded, ORBIS_ARENA_MIB=256 verified -
+entering glrun_main`, then calls `glrun_main()`.
+
+### 13.2 Diagnostic mechanism
+
+Chosen after reading the SDK header and the existing logger:
+
+- `env/oo_ps4_toolchain/include/orbis/libkernel.h:27` declares
+  `int32_t sceKernelDebugOutText(int32_t dbg_channel, const char* text, ...)`.
+- `orbis-compat`'s `optional/ps4_app.cpp:186` uses
+  `sceKernelDebugOutText(0, buf)` for klog lines, including those written
+  before netlog exists.
+- `orbis_log`/`ps4_log` are not usable here: they need `ps4_app_init()`, which
+  `glrun_main()` calls, and this code must run first.
+
+So the shim calls `sceKernelDebugOutText(0, "%s", msg)`. The import is already
+present in the ELF and is exported by 6.72 `libkernel`; the import count is
+unchanged at 154. **Verified from source and from binary.** No new function
+signature, header or library was introduced.
+
+### 13.3 Precedence, corrected
+
+V1-A read `/data/orbis-env.txt`, then three legacy names, with
+`setenv(..., 0)`. `overwrite = 0` means the **first** writer wins, so the
+comment claiming a later file overrides an earlier one was wrong in two ways:
+wrong order and, in practice, no override at all.
+
+V1-A2 reads one file only, uses `setenv(..., 1)`, and then verifies with
+`getenv()`. The file wins over a pre-set process value; a host test sets
+`ORBIS_ARENA_MIB=1024` in the environment and confirms the run proceeds with
+`256`. Unrelated files (`tempest-env.txt`, `retroarch-env.txt`,
+`glcore-env.txt`) are no longer read.
+
+### 13.4 Host tests
+
+`tests/mesa-glrun/test-envfile.sh` compiles the real `envfile.c` for the host
+(`-DENVFILE_HOST_TEST`, `-DENVFILE_PATH=<case>`, `-Dmain=envfile_main`) with
+`-Wall -Wextra -Werror`, links `test/test_envfile.c` as the driver, and checks
+both the exit path and the environment. Result
+(`logs/envfile-tests.txt`): **all 14 cases pass**.
+
+| Case | File | Expected |
+|---|---|---|
+| missing | no file | exit 1, `FAIL cannot open`, `glrun_main` not called |
+| no-arena | `MESA_LOG_LEVEL=info` | exit 1, `FAIL … is missing` |
+| wrong-arena | `ORBIS_ARENA_MIB=512` | exit 1, `FAIL … is not 256`, variable still unset |
+| malformed | `MESA_LOG_LEVEL` | exit 1, `FAIL malformed line` |
+| empty-arena | `ORBIS_ARENA_MIB=` | exit 1 |
+| longline | 600-byte line | exit 1, `FAIL line too long` |
+| good | `MESA_LOG_LEVEL=info` + `ORBIS_ARENA_MIB=256` | `glrun_main` called, `ARENA=256`, `LOG=info`, `OK` line |
+| spaces | `  ORBIS_ARENA_MIB = 256 ` | same as good (both sides trimmed) |
+| precedence | good file, process env `ORBIS_ARENA_MIB=1024` | `ARENA=256` |
+
+A forced `setenv()` failure is not reproducible in a portable host test; that
+return value is checked in the code but only by inspection.
+
+### 13.5 Rebuild and revalidation
+
+After the change, the ELF, SELF and PKG were rebuilt and every static check was
+run again:
+
+| Check | Result |
+|---|---|
+| Build (compile, link, `create-fself`, PKG) | exit 0 |
+| Dynamic imports against 6.72 dumps | 154 imports, 0 missing |
+| 50 `sce*` names against 6.72 NIDs | all found, no `?` |
+| `check_pkg.py` | structure, metadata and identifiers OK, 14 entries |
+| Host shim tests | 14/14 pass |
+
+New artifacts:
+
+| Artifact | Size (bytes) | SHA-256 |
+|---|---|---|
+| `glrun.elf` | 48,595,752 | `9b536d649dc1d37c96816ab4208bfac7b85fc795a63e506e82d791276d24bee4` |
+| `eboot.bin` | 46,442,272 | `de6d7b62cff74513f56bbc713e2536cc483e837182e372b85c2d6937c51dc647` |
+| PKG | 48,824,320 | `579833a067613fe2146f09d247a397afe265fc259e2260ebeee9ca30312408e1` |
+
+The `eboot.bin` size is identical to V1-A and its hash is not: size equality
+says nothing about which build is installed.
+
+### 13.6 Limits of this change
+
+- The shim proves the **process environment**, not the driver's parse. The
+  driver's own line remains the final proof.
+- Diagnostics are klog only. UDP netlog is not up this early, so the message
+  must be read from klog.
+- The `setenv()`-failure branch is checked by inspection, not by a test.
+- Console behaviour of `sceKernelDebugOutText` before `ps4_app_init()` is
+  **not verified** here; it is the same call `ps4_app.cpp` makes, and klog is
+  available to a title from its first instruction.

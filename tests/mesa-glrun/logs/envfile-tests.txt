@@ -1,0 +1,20 @@
+== compile
+== fail-closed
+PASS  missing
+PASS  missing_err
+PASS  no-arena
+PASS  no-arena_err
+PASS  wrong-arena
+PASS  wrong-arena_err
+PASS  malformed
+PASS  malformed_err
+PASS  empty-arena
+PASS  longline_err
+== success
+PASS  good
+PASS  spaces
+PASS  good: OK diagnostic
+== precedence
+PASS  precedence: file value wins over a pre-set 1024
+
+all cases passed

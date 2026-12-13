@@ -4,8 +4,8 @@
 == package
 pkg: /workspace/chats/75ba26ef615539573c3c7a6d/tests/mesa-glrun/out/IV0000-MESA00001_00-MESAGLRUN0000001.pkg (47M)
 == done
-ELF   /workspace/chats/75ba26ef615539573c3c7a6d/tests/mesa-glrun/out/glrun.elf (48592904 bytes)
+ELF   /workspace/chats/75ba26ef615539573c3c7a6d/tests/mesa-glrun/out/glrun.elf (48595752 bytes)
 EBOOT /workspace/chats/75ba26ef615539573c3c7a6d/tests/mesa-glrun/out/eboot.bin (46442272 bytes)
 PKG   /workspace/chats/75ba26ef615539573c3c7a6d/tests/mesa-glrun/out/IV0000-MESA00001_00-MESAGLRUN0000001.pkg (48824320 bytes)
-SHA256 4db2c08127fab010edf8d7aee0fbd5ca60eb55a0e571e773d556f5f6fb73d0c8
+SHA256 579833a067613fe2146f09d247a397afe265fc259e2260ebeee9ca30312408e1
 arena ORBIS_ARENA_MIB=256 (set on the console, not baked in)

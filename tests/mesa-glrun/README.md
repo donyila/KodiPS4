@@ -4,8 +4,8 @@ This directory builds and packages the upstream `glrun` probe from the
 prebuilt `orbis-ports/mesa-ps4` release bundle. It is **not** part of KodiPS4
 and shares no code with it.
 
-Status: V1-A (build and static validation) is complete. Nothing here has run on
-a console. V1-B needs explicit approval.
+Status: V1-A and V1-A2 (build, static validation, fail-closed environment shim)
+are complete. Nothing here has run on a console. V1-B needs explicit approval.
 
 ## What it tests
 
@@ -66,12 +66,15 @@ Output goes to `tests/mesa-glrun/out/` (git-ignored):
 
 ```sh
 # every dynamic import is exported by the 6.72 dumps
-tests/mesa-glrun/check-imports.py out/glrun.elf /tmp
+tests/mesa-glrun/check-imports.py tests/mesa-glrun/out/glrun.elf /tmp
 
 # PKG structure, metadata, identifiers, contents
 python3 app/tools/check_pkg.py \
-  out/IV0000-MESA00001_00-MESAGLRUN0000001.pkg \
+  tests/mesa-glrun/out/IV0000-MESA00001_00-MESAGLRUN0000001.pkg \
   IV0000-MESA00001_00-MESAGLRUN0000001
+
+# host-side tests of the environment shim (fail-closed paths, success path)
+tests/mesa-glrun/test-envfile.sh
 ```
 
 `/tmp` must hold the `idc/ps4libdoc` 6.72 dumps named `672_<module>.json`.
@@ -93,14 +96,23 @@ MESA_LOG_LEVEL=info
 ORBIS_ARENA_MIB=256
 ```
 
+The shim is fail-closed. If the file is missing, unreadable, malformed or does
+not set `ORBIS_ARENA_MIB` to exactly `256`, the program writes a
+`glrun-env: FAIL …` line to klog, exits with status 1, and never calls
+`glrun_main()`. Mesa, RADV and every GPU allocation are therefore never
+started. On success the klog carries
+`glrun-env: OK /data/orbis-env.txt loaded, ORBIS_ARENA_MIB=256 verified`
+before the first driver line.
+
 ## Known limits
 
 - CATEGORY is `gd`, the value proven to launch in this project. A GPU title
   might need `gde`; that is not established here.
 - The arena request has no fallback when `ORBIS_ARENA_MIB` is set: if 256 MiB
   is refused, the device fails with `-ENOMEM` and no smaller size is tried.
-- The env-file shim is new code (built and linked, not yet run on hardware).
-  The log line `orbis-drm: ORBIS_ARENA_MIB=256 - the ladder is skipped` is the
-  proof that it worked.
+- The env-file shim passes 14 host-side tests but has not run on hardware. The
+  `glrun-env: OK … ORBIS_ARENA_MIB=256 verified` line, then
+  `orbis-drm: ORBIS_ARENA_MIB=256 - the ladder is skipped`, are the proofs
+  that it worked.
 - The probe is 46 MB inside a 47 MB package. Load time on the console is
   unknown.

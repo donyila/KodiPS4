@@ -1,0 +1,99 @@
+== /workspace/chats/75ba26ef615539573c3c7a6d/env/orbis-compat-3140784/build/liborbis-compat.a
+== /workspace/chats/75ba26ef615539573c3c7a6d/env/orbis-compat-3140784/build/crt/{crt1,crtlib,crti,crtn}.o
+== sizes corrected, libc++'s types untouched, and the test fails without us
+== malloc_usable_size, sigev_notify_function, ENODATA and sa_sigaction all usable
+== every header is self-contained
+== backtrace collects frames, bounds its buffer and formats addresses
+== crt1.o
+   section .bss.__ps4Argv                             00000020
+   section .data                                      00000028
+   section .data.rel.ro._sceKernelFsParam             00000010
+   section .data.rel.ro._sceKernelMemParam            00000030
+   section .data.rel.ro._sceLibcMallocReplace         00000070
+   section .data.rel.ro._sceLibcMallocReplaceForTls   00000038
+   section .data.rel.ro._sceLibcNewReplace            00000070
+   section .data.rel.ro._sceLibcParam                 00000090
+   section .data.sce_process_param                    00000050
+   section .note.GNU-stack                            00000000
+   .. section .text: 00000005 vs 00000008 (expected)
+   section .text._start_ps4_c                         00000023
+   .. symbol __dso_handle: [w hidden .data] vs [l default .data] (expected)
+   symbol  __libc_start_main                          - default *UND*
+   symbol  __ps4Argv                                  g default .bss.__ps4Argv
+   symbol  _fini                                      w default *UND*
+   symbol  _init                                      w default *UND*
+   symbol  _sceKernelFsParam                          l default .data.rel.ro._sceKernelFsParam
+   symbol  _sceKernelMemParam                         l default .data.rel.ro._sceKernelMemParam
+   symbol  _sceLibc                                   l default .data
+   symbol  _sceLibcParam                              l default .data.rel.ro._sceLibcParam
+   symbol  _sceProcessParam                           l default .data.sce_process_param
+   symbol  _start                                     g default .text
+   symbol  _start_ps4_c                               g default .text._start_ps4_c
+   symbol  main                                       - default *UND*
+   symbol  sceLibcHeapExtendedAlloc                   l default .data
+   symbol  sceLibcHeapSize                            l default .data
+   symbol  sceLibcMallocReplace                       l default .data.rel.ro._sceLibcMallocReplace
+   symbol  sceLibcMallocReplaceForTls                 l default .data.rel.ro._sceLibcMallocReplaceForTls
+   symbol  sceLibcNewReplace                          l default .data.rel.ro._sceLibcNewReplace
+   symbol  sce_libc_heap_delayed_alloc                l default .data
+   symbol  sce_libc_heap_extended_alloc               l default .data
+   bytes   .data                                      identical
+   bytes   .data.rel.ro._sceKernelFsParam             identical
+   bytes   .data.rel.ro._sceKernelMemParam            identical
+   bytes   .data.rel.ro._sceLibcMallocReplace         identical
+   bytes   .data.rel.ro._sceLibcMallocReplaceForTls   identical
+   bytes   .data.rel.ro._sceLibcNewReplace            identical
+   bytes   .data.rel.ro._sceLibcParam                 identical
+   bytes   .data.sce_process_param                    identical
+   .. bytes .text: differ (expected - the sizes do)
+   bytes   .text._start_ps4_c                         identical
+   relocations                                        identical
+== crtlib.o
+   section .data                                      00000010
+   section .data.sce_module_param                     00000018
+   .. section .eh_frame: 00000080 vs 00000098 (expected)
+   section .note.GNU-stack                            00000000
+   .. section .text: 00000063 vs 00000078 (expected)
+   .. section .bss: only in the SDK's, 00000010 (expected)
+   .. symbol __dso_handle: [w hidden .data] vs [l default .data] (expected)
+   .. symbol __init_array_end: [- default *UND*] vs [g default .bss] (expected)
+   .. symbol __init_array_start: [- default *UND*] vs [g default .bss] (expected)
+   symbol  _fini                                      g default .text
+   symbol  _init                                      g default .text
+   symbol  _sceLibc                                   l default .data
+   symbol  _sceProcessParam                           l default .data.sce_module_param
+   symbol  module_start                               g hidden .text
+   symbol  module_stop                                g hidden .text
+   bytes   .data                                      identical
+   bytes   .data.sce_module_param                     identical
+   .. bytes .eh_frame: differ (expected - the sizes do)
+   .. bytes .text: differ (expected - the sizes do)
+   .. relocations differ (expected - .text does)
+== crti.o
+   section .fini                                      00000001
+   section .init                                      00000001
+   section .note.GNU-stack                            00000000
+   section .text                                      00000000
+   symbol  _fini                                      g default .fini
+   symbol  _init                                      g default .init
+   bytes   .fini                                      identical
+   bytes   .init                                      identical
+   bytes   .text                                      identical
+   relocations                                        identical
+== crtn.o
+   section .fini                                      00000002
+   section .init                                      00000002
+   section .note.GNU-stack                            00000000
+   section .text                                      00000000
+   bytes   .fini                                      identical
+   bytes   .init                                      identical
+   bytes   .text                                      identical
+   relocations                                        identical
+== the entry path
+   .text                no push, no pop, no call, no write to %rsp
+   .text._start_ps4_c   no push, no pop, no call, no write to %rsp
+== crt objects match the SDK's interface, with the differences listed above and only those
+== the crt objects match the SDK's interface, and the check fails without them
+== check-env-knobs self-test: 6/6, including the exemption's own file and a call that looks like it
+== every ORBIS_* knob in src is read through orbis_env_get
+== all checks passed

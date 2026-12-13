@@ -1,0 +1,29 @@
+PKG:        tests/mesa-glrun/out/IV0000-MESA00001_00-MESAGLRUN0000001.pkg
+Size:       48824320 bytes (46.56 MiB)
+SHA-256:    4db2c08127fab010edf8d7aee0fbd5ca60eb55a0e571e773d556f5f6fb73d0c8
+Magic:      0x7F434E54
+Type:       0x00000001
+Entries:    14
+Contains:   eboot.bin           46442272 bytes
+eboot SHA-256: a952e704407e5da5e64b4c7e8f99887dde4a0fb18fdd1174e637078cf925ff03
+Contains:   sce_sys/keystone    96 bytes
+Contains:   sce_module/libc.prx  52800 bytes
+Contains:   sce_module/libSceFios2.prx 52816 bytes
+Contains:   sce_sys/about/right.sprx 102864 bytes
+Contains:   param.sfo           1076 bytes (entry 9)
+Contains:   icon0.png           16845 bytes, 512x512 (entry 13)
+TITLE:      Mesa glrun Test
+VERSION:    01.00
+APP_VER:    01.00
+CATEGORY:   gd
+APP_TYPE:   1
+ATTRIBUTE:  0
+ATTRIBUTE2: None
+FORMAT:     None
+SYSTEM_VER: 0
+Other fields: PUBTOOLINFO, PUBTOOLVER
+Header CONTENT_ID:  'IV0000-MESA00001_00-MESAGLRUN0000001'
+SFO CONTENT_ID:     'IV0000-MESA00001_00-MESAGLRUN0000001'
+SFO TITLE_ID:       'MESA00001'
+Identifiers: header, param.sfo and file name agree and follow the console rules
+RESULT: PKG structure, metadata and identifiers OK

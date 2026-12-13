@@ -1,0 +1,75 @@
+Mesa glrun probe - V1-A2 build - PS4 firmware 6.72
+==================================================
+
+File:    IV0000-MESA00001_00-MESAGLRUN0000001.pkg
+Size:    48824320 bytes
+SHA-256: 579833a067613fe2146f09d247a397afe265fc259e2260ebeee9ca30312408e1
+
+This is the exact V1-A2 package. Do not rebuild it.
+
+
+1. Check the file
+-----------------
+Run this on the PC that has the downloaded file:
+
+    sha256sum IV0000-MESA00001_00-MESAGLRUN0000001.pkg
+
+The output must be exactly:
+
+    579833a067613fe2146f09d247a397afe265fc259e2260ebeee9ca30312408e1
+
+If it is not, stop. Do not install the file.
+
+Size must be 48824320 bytes.
+
+
+2. Install on the PS4 (firmware 6.72, GoldHEN 2.4b16.5)
+-------------------------------------------------------
+1. Copy the PKG to a USB drive (FAT32 or exFAT), for example /MESA00001.pkg.
+2. Plug the drive into the PS4.
+3. Open Settings > Debug Settings > Game > Install Package.
+   Or start GoldHEN's Package Installer and install from the USB drive.
+4. The title installs as "MESA00001".
+   TITLE_ID MESA00001, CATEGORY gd.
+
+
+3. Environment file
+-------------------
+Before the first launch, put this file on the console at /data/orbis-env.txt
+(FTP to /data). Its exact contents must be these two lines and nothing else:
+
+    MESA_LOG_LEVEL=info
+    ORBIS_ARENA_MIB=256
+
+Do not add other variables. Do not change the arena size.
+
+
+4. One launch only
+------------------
+1. Start a klog listener on the PC first, so the log is captured
+   (klog, or: nc -u -l 3232).
+2. Launch MESA00001 once.
+3. Do not start another GPU test at the same time.
+
+Expected lines, in this order:
+
+    glrun-env: OK /data/orbis-env.txt loaded, ORBIS_ARENA_MIB=256 verified
+    orbis-drm: ORBIS_ARENA_MIB=256 - the ladder is skipped
+
+then EGL init, GLES2 context, GL_RENDERER, and 60 frames of clear,
+glReadPixels and eglSwapBuffers.
+
+If the first line is "glrun-env: FAIL ...", the probe exited before Mesa
+started. Send that line back. Nothing else ran.
+
+If the console freezes, restarts or the GPU times out: stop. Do not retry.
+Do not raise the arena size. Send the log.
+
+
+5. Send back
+------------
+The complete klog, unedited, plus what you saw on the TV (blank, a colour,
+a change per frame, or nothing).
+
+Hardware test protocol and checkpoints:
+docs/research/MESA_PS4_V1_BUILD_REPORT.md, section 12.
